@@ -12,7 +12,7 @@ from aiogram.enums import ChatType
 from aiogram.fsm.context import FSMContext
 from aiogram.filters import Command, StateFilter
 from aiogram.enums.message_entity_type import MessageEntityType
-from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
+from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramNetworkError
 
 from youtube_upload import upload_video
 
@@ -103,7 +103,7 @@ async def process_group_message(message: Message, state: FSMContext):
                 logging.debug("TEST: migrate TgGroup.put {status}")                   
                 if response.get('pin_message_id'):
                     logging.debug("TEST: pin_message_id= {pin_message_id}")
-                    text, reply_markup = Misc.make_pin_group_message(message.chat)
+                    text, reply_markup = await Misc.make_pin_group_message(message.chat)
                     try:
                         await bot.edit_message_text(
                             chat_id=message.migrate_from_chat_id,
@@ -363,7 +363,11 @@ async def handle_bot_status_update(chat_member: ChatMemberUpdated):
         
         # Сохраняем пользователя, который добавил бота
         if chat_member.from_user and not chat_member.from_user.is_bot:
-            status, user_from = await Misc.post_tg_user(chat_member.from_user, did_bot_start=False)
+            try:
+                status, user_from = await Misc.post_tg_user(chat_member.from_user, did_bot_start=False)
+            except Exception:
+                logging.exception("Failed to register user who added bot to chat %s", chat.id)
+                status = None
             if status == 200:
                 try:
                     await TgGroupMember.add(
@@ -402,8 +406,14 @@ async def handle_bot_status_update(chat_member: ChatMemberUpdated):
         
         # Отправляем закреплённое сообщение
         try:
-            await Misc.send_pin_group_message(chat)
-            logging.info(f"Pin message sent to group {chat.title}")
+            message = await Misc.send_pin_group_message(chat)
+            if message:
+                logging.info(f"Pin message sent to group {chat.title}")
+                if new_status == 'administrator' and chat_member.new_chat_member.can_pin_messages:
+                    try:
+                        await bot.pin_chat_message(chat_id=chat.id, message_id=message.message_id, disable_notification=True)
+                    except (TelegramBadRequest, TelegramForbiddenError, TelegramNetworkError):
+                        logging.exception("Failed to pin greeting in chat %s", chat.id)
         except (TelegramBadRequest, TelegramForbiddenError) as e:
             logging.error(f"Failed to send pin message: {str(e)}")
         

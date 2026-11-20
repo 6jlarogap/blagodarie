@@ -75,12 +75,20 @@
 import * as THREE from 'three';
 import SpriteText from 'three-spritetext';
 import ForceGraph3D from '3d-force-graph';
+import { DragControls } from 'three/examples/jsm/controls/DragControls.js';
 import { bindRenderLifecycle } from './render-lifecycle.js';
+import { applyGroupGraphAccessibility, isGroupGraphMessage } from './group-graph-message.js';
 import { nodePhotoUrl, nodeSize } from './node-visual.js';
 import { allTrustPathLinks } from './trust-path-button.js';
+import { clearServiceGraph as clearScopedServiceGraph, clearServiceSelection as clearScopedServiceSelection,
+    createServiceParticipantsReader, hasServiceOfferParameter } from './service-participants.js';
+import { mergeGraphLinks, mergeGraphNodes } from './progressive-graph.js';
 
 (async function() {
 // ----------
+
+    const embedded_group = window.parent !== window && new URLSearchParams(window.location.search).get('group_embed') === '1';
+    if (embedded_group) applyGroupGraphAccessibility(document);
 
     const c_nfa = ' ';
     const c_collapsed = '+';
@@ -252,6 +260,104 @@ import { allTrustPathLinks } from './trust-path-button.js';
     // Параметр: требуется ли авторизация
     //
     const auth_data = await check_auth(false);
+    const service_mode = hasServiceOfferParameter(window.location.search);
+
+    function create_graph_history(browser, button, isServiceMode) {
+        const pendingKey = 'blagodarie.graph-history.pending.v1';
+        const stateKey = '__blagodarieGraphHistory';
+        button.hidden = true;
+        const normalize = value => {
+            const url = new URL(value, browser.location.href);
+            url.searchParams.delete('authdata_token');
+            return url;
+        };
+        const sameGraphPage = url => url.origin === browser.location.origin && url.pathname === browser.location.pathname;
+        const validMark = (mark, url) => mark?.version === 1 && mark.url === url.href &&
+            Number.isInteger(mark.depth) && mark.depth >= 0 && Number.isInteger(mark.baseLength) &&
+            typeof mark.chain === 'string' && sameGraphPage(url) &&
+            (mark.depth === 0 ? mark.previous === null : typeof mark.previous === 'string' && sameGraphPage(normalize(mark.previous)));
+        const writeMark = (mark, url) => {
+            const state = browser.history.state;
+            if (state !== null && (typeof state !== 'object' || Array.isArray(state))) return false;
+            browser.history.replaceState({ ...(state || {}), [stateKey]: mark }, '', url.href);
+            return true;
+        };
+        const profileTarget = (mode, username) => {
+            const target = normalize(browser.location.href);
+            for (const key of ['user_genesis_tree', 'user_genesis_path', 'user_trust_path', 'user_trusts',
+                'tg_group_chat_id', 'tgr', 'tg_poll_id', 'videoid', 'source', 'depth', 'up', 'down']) {
+                target.searchParams.delete(key);
+            }
+            target.searchParams.set(mode, username);
+            if (mode === 'user_genesis_tree') {
+                target.searchParams.set('up', 'on');
+                target.searchParams.set('down', 'on');
+                target.searchParams.set('depth', '2');
+            }
+            return normalize(target.href);
+        };
+        let storage;
+        let mark = null;
+        const navigate = (mode, username) => {
+            if (isServiceMode) return false;
+            const target = profileTarget(mode, username);
+            if (storage && mark && validMark(mark, normalize(browser.location.href))) {
+                try {
+                    storage.setItem(pendingKey, JSON.stringify({
+                        target: target.href, context: target.search + target.hash,
+                        source: normalize(browser.location.href).href, expectedLength: browser.history.length + 1,
+                        sourceDepth: mark.depth, depth: mark.depth + 1, baseLength: mark.baseLength, chain: mark.chain,
+                    }));
+                } catch {}
+            }
+            browser.location.href = target.href;
+            return true;
+        };
+        if (isServiceMode) return { navigate };
+        try {
+            if (!browser.history?.replaceState || !browser.history.back) return { navigate };
+            storage = browser.sessionStorage;
+            const url = normalize(browser.location.href);
+            storage.getItem(pendingKey);
+            const state = browser.history.state;
+            const saved = state && state[stateKey];
+            if (validMark(saved, url) && browser.history.length >= saved.baseLength + saved.depth) {
+                mark = saved;
+            } else {
+                let pending;
+                try { pending = JSON.parse(storage.getItem(pendingKey) || 'null'); } catch {}
+                const source = pending && normalize(pending.source);
+                const matches = pending && pending.target === url.href &&
+                    pending.context === url.search + url.hash && pending.expectedLength === browser.history.length &&
+                    Number.isInteger(pending.depth) && pending.depth === pending.sourceDepth + 1 &&
+                    Number.isInteger(pending.baseLength) && typeof pending.chain === 'string' &&
+                    source && sameGraphPage(source);
+                if (matches) {
+                    mark = { version: 1, url: url.href, depth: pending.depth, baseLength: pending.baseLength,
+                        chain: pending.chain, previous: source.href };
+                    if (!writeMark(mark, url)) mark = null;
+                    storage.removeItem(pendingKey);
+                } else {
+                    storage.removeItem(pendingKey);
+                    const root = { version: 1, url: url.href, depth: 0, baseLength: browser.history.length,
+                        chain: url.href, previous: null };
+                    if (writeMark(root, url)) mark = root;
+                }
+            }
+            if (!mark || !validMark(mark, url)) return { navigate };
+            button.hidden = !(mark.depth > 0 && browser.history.length >= mark.baseLength + mark.depth);
+            button.addEventListener('click', () => {
+                if (!button.hidden && mark.depth > 0 && browser.history.length >= mark.baseLength + mark.depth) {
+                    browser.history.back();
+                }
+            });
+        } catch {
+            return { navigate };
+        }
+        return { navigate };
+    }
+    const graph_history = create_graph_history(window, document.querySelector('#graph-back-button'), service_mode);
+    const service_offer_sid = get_parm('service_offer_sid') || '';
 
     let nodes_by_id = false;
     let root_node = false;
@@ -306,9 +412,22 @@ import { allTrustPathLinks } from './trust-path-button.js';
         }
     }
 
+    if (service_mode) {
+        parm_tg_group_chat_id = NaN;
+        parm_f = NaN;
+        parm_q = NaN;
+        parm_rod = parm_dover = parm_withalone = '';
+        parm_user_genesis_tree = parm_user_genesis_path = parm_user_trust_path = '';
+        parm_user_trusts = parm_tg_poll_id = parm_offer_uuid = parm_videoid = '';
+        parm_source = '';
+        parm_depth = parm_up = parm_down = '';
+    }
+
     const api_url = get_api_url();
     let api_get_parms;
-    if (parm_tg_group_chat_id) {
+    if (service_mode) {
+        api_get_parms = '/api/service/participants?offer_sid=' + encodeURIComponent(service_offer_sid);
+    } else if (parm_tg_group_chat_id) {
         api_get_parms =
             '/api/getstats/user_connections_graph?fmt=3d-force-graph' +
             '&number=0' +
@@ -425,12 +544,36 @@ import { allTrustPathLinks } from './trust-path-button.js';
         window.location.assign(url_path() + '?f=0&q=' + paginate_users_count);
         return;
     }
-    const viewer_uuid = auth_data && auth_data.user_uuid || get_parm('viewer_uuid') || '';
+    const viewer_uuid = service_mode ? '' : auth_data && auth_data.user_uuid || get_parm('viewer_uuid') || '';
     const VIEWER_ANCHOR_BOTTOM_OFFSET = 64;
     let Graph = null;
     let viewer_node = null;
     let viewer_anchor_distance = null;
     let viewer_anchor_active = false;
+    let refresh_viewer_anchor = null;
+    let viewer_anchor_refresh_frame = null;
+    const graph_loading = document.querySelector('#graph-loading');
+    const graph_loading_text = document.querySelector('#graph-loading-text');
+    const graph_loading_retry = document.querySelector('#graph-loading-retry');
+    let graph_loading_active = true;
+    let graph_node_count = 0;
+    let graph_link_count = 0;
+
+    function set_graph_loading(text, failed = false) {
+        graph_loading_text.textContent = text;
+        graph_loading.hidden = false;
+        graph_loading_retry.hidden = !failed;
+    }
+
+    function update_graph_loading(progress) {
+        const received = Math.max(0, progress.received || 0);
+        const receivedText = `${received} байт`;
+        set_graph_loading(`Загружаем людей… ${graph_node_count} загружено (${receivedText}${progress.total === null ? '' : ` из ${progress.total} байт`})`);
+    }
+
+    function hide_graph_loading() {
+        graph_loading.hidden = true;
+    }
 
     function anchor_viewer_node(nodeObject, node) {
         if (!viewer_anchor_active || !nodeObject || !node || !parm_user_trusts || node.uuid !== viewer_uuid || !Graph || !Graph.camera || !Graph.renderer) return false;
@@ -468,19 +611,92 @@ import { allTrustPathLinks } from './trust-path-button.js';
         return Boolean(viewer_node && (source === viewer_node || target === viewer_node));
     }
 
+    function refresh_viewer_links() {
+        if (!viewer_node || !data) return;
+        for (const link of data.links) {
+            if (!is_viewer_link(link) || !link.__lineObj) continue;
+            const source = endpoint_node(link.source);
+            const target = endpoint_node(link.target);
+            if (!source || !target) continue;
+            const start = new THREE.Vector3(source.x || 0, source.y || 0, source.z || 0);
+            const end = new THREE.Vector3(target.x || 0, target.y || 0, target.z || 0);
+            const line = link.__lineObj.children && link.__lineObj.children.length
+                ? link.__lineObj.children[0]
+                : link.__lineObj;
+            const distance = start.distanceTo(end);
+            if (line && line.position && line.scale && line.parent && distance) {
+                link.__curve = null;
+                line.position.copy(start);
+                line.scale.z = distance;
+                const worldEnd = end.clone();
+                line.parent.localToWorld(worldEnd);
+                line.lookAt(worldEnd);
+            }
+            const arrow = link.__arrowObj;
+            if (arrow && arrow.position && arrow.parent && distance) {
+                const arrowLength = 10;
+                const endRadius = Math.cbrt(Math.max(0, target.val || 1)) * 4;
+                const tailDistance = Math.max(0, distance - endRadius - arrowLength);
+                const tail = start.clone().lerp(end, tailDistance / distance);
+                const head = start.clone().lerp(end, Math.min(1, (tailDistance + arrowLength) / distance));
+                arrow.position.copy(tail);
+                arrow.parent.localToWorld(head);
+                arrow.lookAt(head);
+            }
+        }
+    }
+
+    const neutral_node_texture = (() => {
+        const canvas = document.createElement('canvas');
+        canvas.width = 64;
+        canvas.height = 64;
+        const context = canvas.getContext('2d');
+        context.fillStyle = '#e5e7eb';
+        context.strokeStyle = '#94a3b8';
+        context.lineWidth = 3;
+        context.beginPath();
+        context.arc(32, 32, 29, 0, Math.PI * 2);
+        context.fill();
+        context.stroke();
+        return new THREE.CanvasTexture(canvas);
+    })();
+
+    function refresh_node_photo(node, material, texture) {
+        if (texture) {
+            node.__photoTexture = texture;
+            material.map = texture;
+            material.color.set('#ffffff');
+        } else {
+            node.__photoFailed = true;
+        }
+        material.needsUpdate = true;
+        if (node.__threeObj) node.__threeObj.visible = true;
+        if (render_lifecycle) render_lifecycle.resume();
+    }
+
     function node_draw(node) {
-        const photoTexture = new THREE.TextureLoader().load(nodePhotoUrl(node));
-        const material = new THREE.SpriteMaterial({ map: photoTexture, depthTest: false });
+        const photo_texture = node.__photoTexture || neutral_node_texture;
+        const material = new THREE.SpriteMaterial({
+            color: '#ffffff',
+            map: photo_texture,
+        });
         const sprite = new THREE.Sprite(material);
         sprite.renderOrder = 11;
         const size = nodeSize(node, data && data.root_node);
         sprite.scale.set(size, size);
+        if (!node.__photoTexture && !node.__photoFailed) {
+            new THREE.TextureLoader().load(
+                nodePhotoUrl(node),
+                texture => refresh_node_photo(node, material, texture),
+                undefined,
+                () => refresh_node_photo(node, material),
+            );
+        }
 
         const label = new SpriteText();
         label.text = node.first_name;
         label.textHeight = 0.2;
         label.color = node_text_color(node, 'rgba');
-        label.material.depthTest = false;
         label.renderOrder = 12;
         sprite.add(label);
         node.__labelObj = label;
@@ -488,22 +704,94 @@ import { allTrustPathLinks } from './trust-path-button.js';
         return sprite;
     }
 
-    let data = null;
+    const presentation_viewer = !embedded_group && !service_mode && auth_data && (auth_data.user_id != null || auth_data.user_uuid) ? {
+        id: auth_data.user_id ?? auth_data.user_uuid, uuid: auth_data.user_uuid,
+        first_name: 'Вы', photo: '', tree_links: [], parents: {}, presentationOnly: true,
+    } : null;
+    let data = { nodes: presentation_viewer ? mergeGraphNodes([], [], presentation_viewer) : [], links: [] };
+    const confirmed_links = [];
+    const graph_load_controller = new AbortController();
+    window.addEventListener('pagehide', () => graph_load_controller.abort(), { once: true });
     let node_current = {};
     let hovered_node = null;
     let last_click_node_time = 0;
     const menu__title_span = document.querySelector(".menu__title-span");
     const menu_wrapper = document.querySelector(".menu-wrapper");
+    const menu__btns = document.querySelector(".menu__btns");
+    const service_context_node = document.querySelector('#service-offer-context');
     const trust_path_button = document.querySelector('#show-trust-path-button');
+    const graph_search_input = document.querySelector('#graph-search-input');
+    const graph_search_toggle = document.querySelector('#graph-search-toggle');
+    const graph_search_body = document.querySelector('#graph-search-body');
+    const graph_search_results_node = document.querySelector('#graph-search-results');
+    const graph_search_status = document.querySelector('#graph-search-status');
+    const graph_search_clear = document.querySelector('#graph-search-clear');
+    let graph_search_results = [];
+    let graph_search_selected = null;
+    let service_offer_context = null;
+    let service_reader = null;
+    let graph_mounted = false;
+    let service_denied = false;
     const highlighted_trust_path_links = new Set();
     let trust_path_links = [];
     let trust_path_timer = null;
 
+    function clear_service_selection() {
+        clearScopedServiceSelection({
+            nodeCurrent: node_current,
+            showNodeDetail: show_node_detail,
+            setNodeCurrent: value => { node_current = value; },
+            setHoveredNode: value => { hovered_node = value; },
+            menuWrapper: menu_wrapper,
+            menuTitleSpan: menu__title_span,
+        });
+    }
+
+    function clear_service_graph() {
+        service_denied = true;
+        clearScopedServiceGraph({
+            clearSelection: clear_service_selection,
+            setServiceOfferContext: value => { service_offer_context = value; },
+            serviceContextNode: service_context_node,
+            setData: value => { data = { ...value, nodes: typeof presentation_viewer !== 'undefined' && presentation_viewer ? mergeGraphNodes([], [], presentation_viewer) : [], links: [] }; },
+            graphMounted: () => graph_mounted,
+            setGraphData: set_graph_data,
+            trustPathButton: trust_path_button,
+            document,
+        });
+    }
+
+    function apply_service_graph(scoped) {
+        service_denied = false;
+        clear_graph_search();
+        const selected_id = node_current && node_current.id;
+        service_offer_context = scoped.offer;
+        service_context_node.textContent = [scoped.offer.title, scoped.offer.address].filter(Boolean).join(' · ') ||
+            'Участники офера';
+        service_context_node.hidden = false;
+        document.title = service_context_node.textContent + ' · Благо Рода';
+        data = { ...data, nodes: mergeGraphNodes([], scoped.nodes, presentation_viewer), links: scoped.links };
+        if (!graph_mounted) return;
+        if (selected_id !== undefined) {
+            const updated = data.nodes.find(node => String(node.id) === String(selected_id));
+            if (updated) show_popup(updated);
+            else clear_service_selection();
+        }
+        set_graph_data(data);
+        trust_path_button.hidden = true;
+    }
+
     function update_trust_path_visibility() {
+        if (service_mode) {
+            trust_path_button.hidden = true;
+            trust_path_button.disabled = true;
+            return;
+        }
         trust_path_links = parm_user_trusts ? allTrustPathLinks(
             data.nodes, data.links, viewer_uuid, data.root_node && data.root_node.uuid,
         ) : [];
         const viewer_loaded = data.nodes.some(node => node.uuid === viewer_uuid);
+        viewer_node = data.nodes.find(node => node.uuid === viewer_uuid) || null;
         trust_path_button.hidden = !parm_user_trusts || !viewer_loaded || trust_path_links.length === 0;
         trust_path_button.setAttribute('aria-pressed', viewer_anchor_active ? 'true' : 'false');
     }
@@ -512,12 +800,20 @@ import { allTrustPathLinks } from './trust-path-button.js';
         viewer_anchor_active = false;
         viewer_anchor_distance = null;
         trust_path_button.setAttribute('aria-pressed', 'false');
-        if (!viewer_node) return;
-        delete viewer_node.fx;
-        delete viewer_node.fy;
-        delete viewer_node.fz;
+        if (viewer_node) {
+            delete viewer_node.fx;
+            delete viewer_node.fy;
+            delete viewer_node.fz;
+        }
         render_lifecycle.resume();
         Graph.d3ReheatSimulation();
+    }
+
+    function reset_graph_view() {
+        clear_trust_path_highlight();
+        release_viewer_anchor();
+        if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) Graph.zoomToFit(0, 20);
+        else Graph.zoomToFit(750, 20);
     }
 
     function clear_trust_path_highlight() {
@@ -530,6 +826,11 @@ import { allTrustPathLinks } from './trust-path-button.js';
     function show_trust_path() {
         clear_trust_path_highlight();
         if (!trust_path_links.length) return;
+        if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+            trust_path_links.forEach(link => highlighted_trust_path_links.add(link));
+            Graph.refresh();
+            return;
+        }
         let index = 0;
         const reveal_next = () => {
             if (index === trust_path_links.length) {
@@ -548,6 +849,7 @@ import { allTrustPathLinks } from './trust-path-button.js';
     }
 
     function toggle_trust_path() {
+        if (service_mode) return;
         if (viewer_anchor_active) {
             clear_trust_path_highlight();
             release_viewer_anchor();
@@ -557,6 +859,7 @@ import { allTrustPathLinks } from './trust-path-button.js';
         viewer_anchor_distance = null;
         trust_path_button.setAttribute('aria-pressed', 'true');
         render_lifecycle.resume();
+        if (refresh_viewer_anchor) refresh_viewer_anchor();
         show_trust_path();
     }
 
@@ -565,12 +868,113 @@ import { allTrustPathLinks } from './trust-path-button.js';
         node.__labelObj.text = node.first_name;
         node.__labelObj.color = node_text_color(node, 'rgba');
         node.__labelObj.visible = true;
+        if (node.__searchHighlight) {
+            node.__labelObj.color = '#713f12';
+            node.__labelObj.textHeight = Math.max(node.__labelObj.textHeight, 0.28);
+        }
     }
 
     function select_node(node) {
         if (node_current !== node && node_current !== hovered_node) show_node_detail(node_current, false);
         node_current = node;
         show_node_detail(node, true);
+    }
+
+    function find_loaded_nodes(nodes, query) {
+        const needle = String(query || '').trim().toLowerCase();
+        if (!needle) return [];
+        return nodes.filter(node => [node.first_name, node.name, node.username, node.alias, node.aliases, node.name_aliases]
+            .flatMap(value => Array.isArray(value) ? value : [value])
+            .some(value => typeof value === 'string' && value.toLowerCase().includes(needle)))
+            .slice(0, 10);
+    }
+
+    function set_graph_search_highlight(node, selected) {
+        if (!node?.__threeObj || !node.__labelObj) return;
+        const sprite = node.__threeObj;
+        const label = node.__labelObj;
+        if (selected) {
+            if (!node.__searchHighlight) node.__searchHighlight = {
+                color: sprite.material.color.getHex(), labelColor: label.color,
+                textHeight: label.textHeight, visible: label.visible,
+            };
+            sprite.material.color.set('#facc15');
+            label.color = '#713f12';
+            label.textHeight = Math.max(label.textHeight, 0.28);
+            label.visible = true;
+        } else if (node.__searchHighlight) {
+            const original = node.__searchHighlight;
+            sprite.material.color.setHex(original.color);
+            label.color = original.labelColor;
+            label.textHeight = original.textHeight;
+            label.visible = original.visible;
+            delete node.__searchHighlight;
+        }
+    }
+
+    function clear_graph_search() {
+        set_graph_search_highlight(graph_search_selected, false);
+        graph_search_selected = null;
+        graph_search_results = [];
+        graph_search_input.value = '';
+        graph_search_results_node.replaceChildren();
+        graph_search_status.textContent = '';
+        graph_search_input.setAttribute('aria-expanded', 'false');
+        graph_search_clear.hidden = true;
+    }
+
+    function set_graph_search_open(open) {
+        graph_search_body.hidden = !open;
+        graph_search_toggle.setAttribute('aria-expanded', String(open));
+        graph_search_toggle.setAttribute('aria-label', open ? 'Закрыть поиск' : 'Открыть поиск');
+        graph_search_toggle.textContent = open ? '×' : '🔍';
+        if (open) graph_search_input.focus();
+        else {
+            clear_graph_search();
+            graph_search_toggle.focus();
+        }
+    }
+
+    function select_graph_search_result(node) {
+        const visible_nodes = Graph.graphData().nodes;
+        if (!visible_nodes.includes(node)) return;
+        set_graph_search_highlight(graph_search_selected, false);
+        graph_search_selected = node;
+        set_graph_search_highlight(node, true);
+        if ([node.x, node.y, node.z].every(Number.isFinite)) {
+            Graph.cameraPosition(
+                { x: node.x, y: node.y, z: node.z + 100 },
+                { x: node.x, y: node.y, z: node.z },
+                750,
+            );
+        }
+        render_lifecycle.resume();
+        render_graph_search_results();
+    }
+
+    function render_graph_search_results() {
+        const query = graph_search_input.value.trim();
+        graph_search_results_node.replaceChildren();
+        graph_search_status.textContent = '';
+        graph_search_clear.hidden = !query;
+        if (!query) {
+            clear_graph_search();
+            return;
+        }
+        graph_search_results = find_loaded_nodes(Graph.graphData().nodes, query);
+        if (!graph_search_results.length) graph_search_status.textContent = graph_loading_active
+            ? 'Загрузка продолжается…' : 'Не найдено среди загруженных';
+        for (const node of graph_search_results) {
+            const option = document.createElement('button');
+            const name = node.first_name || node.name || node.username || String(node.id);
+            option.type = 'button';
+            option.setAttribute('role', 'option');
+            option.setAttribute('aria-selected', String(node === graph_search_selected));
+            option.textContent = `${name} · ${node.username || node.id}`;
+            option.addEventListener('click', () => select_graph_search_result(node));
+            graph_search_results_node.append(option);
+        }
+        graph_search_input.setAttribute('aria-expanded', 'true');
     }
 
     function is_double_clicked() {
@@ -585,13 +989,25 @@ import { allTrustPathLinks } from './trust-path-button.js';
     }
 
     async function show_popup(node) {
-        const menu__btns = document.querySelector(".menu__btns");
+        menu__btns.classList.remove('display--none');
         menu__btns.classList.remove('text-align--center');
         select_node(node);
         if (node.uuid) {
             menu__title_span.textContent =
                 ('first_name_orig' in node) ? node.first_name_orig : node.first_name;
             menu_wrapper.classList.add("menu-wrapper--active");
+            if (service_mode) {
+                const role = node.presentationOnly ? 'Вы · вне списка участников' : node.is_executor ? 'Исполнитель' : 'Подтверждённый участник';
+                const gender = node.gender === 'm' ? 'Мужчина' : node.gender === 'f' ? 'Женщина' : 'Пол не указан';
+                menu__title_span.textContent = `${node.first_name} · ${role} · ${gender}`;
+                menu__btns.classList.add('display--none');
+                return;
+            }
+            if (node.presentationOnly) {
+                menu__title_span.textContent = 'Вы · вне списка участников';
+                menu__btns.classList.add('display--none');
+                return;
+            }
             if (parm_user_genesis_tree) {
                 const btn_collapse = document.querySelector(".btn--collapse");
                 const btn_goto_gen = document.querySelector(".btn--goto-gen");
@@ -697,11 +1113,80 @@ import { allTrustPathLinks } from './trust-path-button.js';
 
     const graph_container = $('#3d-graph')[0];
     let render_lifecycle = null;
-    const set_graph_data = graphData => {
+    function fit_graph_viewport() {
+        if (!Graph) return;
+        const viewport = window.visualViewport;
+        const viewport_bottom = viewport
+            ? viewport.offsetTop + viewport.height
+            : window.innerHeight || document.documentElement.clientHeight;
+        const top = Math.max(0, graph_container.getBoundingClientRect().top);
+        const width = Math.max(1, Math.floor(viewport ? viewport.width : window.innerWidth || graph_container.clientWidth));
+        const height = Math.max(1, Math.floor(viewport_bottom - top));
+        Graph.width(width).height(height);
+    }
+    function syncGraphDragObjects(controls, nodes) {
+        controls.objects = nodes.map(node => node.__threeObj).filter(Boolean);
+    }
+    function bindGraphPointerGate(element, orbit, drag, finishDrag) {
+        const pointers = new Map();
+        let suppressClick = false;
+        const down = event => {
+            if (!pointers.size) suppressClick = false;
+            pointers.set(event.pointerId, [event.clientX, event.clientY]);
+            if (event.pointerType === 'mouse' && event.button !== 0) drag.enabled = false;
+            if (pointers.size > 1) {
+                suppressClick = true;
+                element.dispatchEvent(new PointerEvent('pointerleave'));
+                drag.enabled = false;
+                finishDrag();
+                orbit.enableRotate = orbit.enablePan = orbit.enableZoom = true;
+            }
+        };
+        const move = event => {
+            const origin = pointers.get(event.pointerId);
+            if (origin && Math.hypot(event.clientX - origin[0], event.clientY - origin[1]) > 4) suppressClick = true;
+        };
+        const end = event => {
+            if (event.type === 'lostpointercapture' && !pointers.has(event.pointerId)) return;
+            if (event.type !== 'pointerup') {
+                suppressClick = true;
+                element.dispatchEvent(new PointerEvent('pointerleave'));
+                finishDrag();
+            }
+            pointers.delete(event.pointerId);
+            if (!pointers.size) {
+                drag.enabled = true;
+            }
+        };
+        element.addEventListener('pointerdown', down, true);
+        element.addEventListener('pointermove', move, true);
+        for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) element.addEventListener(type, end, true);
+        return { consumeClick() { return suppressClick || pointers.size > 1; }, dispose() {
+            element.removeEventListener('pointerdown', down, true);
+            element.removeEventListener('pointermove', move, true);
+            for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) element.removeEventListener(type, end, true);
+        }};
+    }
+    let pointer_gate = null;
+    let drag_controls = null;
+    let drag_objects_dirty = false;
+    let active_node_drag = null;
+    const set_graph_data = (graphData, incremental = false) => {
+        if (!incremental) clear_graph_search();
         if (render_lifecycle) render_lifecycle.resume();
+        if (!incremental && active_node_drag) {
+            drag_controls.domElement.dispatchEvent(new PointerEvent('pointerleave'));
+        }
+        const viewer_present = !presentation_viewer || (graphData === data && data.nodes.some(node =>
+            String(node.id) === String(presentation_viewer.id) || (presentation_viewer.uuid && node.uuid === presentation_viewer.uuid)));
+        data = { ...graphData, nodes: graphData === data && viewer_present ? data.nodes : mergeGraphNodes(incremental || graphData === data ? data.nodes : [], graphData.nodes || [], presentation_viewer) };
+        if (!incremental && confirmed_links.length) data.links = mergeGraphLinks(confirmed_links, data.links || [], data.nodes);
+        graphData = data;
         Graph.graphData(graphData);
+        drag_objects_dirty = true;
     };
-    Graph = ForceGraph3D()
+    Graph = ForceGraph3D({ controlType: 'orbit' })
+        .enableNodeDrag(false)
         .nodeThreeObject(node => node_draw(node))
         .nodePositionUpdate((nodeObject, coords, node) => anchor_viewer_node(nodeObject, node))
         // Если не дерево родства: если есть и родственная связь, и доверие, и если задано
@@ -729,6 +1214,7 @@ import { allTrustPathLinks } from './trust-path-button.js';
             graph_container.style.cursor = cursor;
         })
         .onNodeClick(async function(node) {
+            if (pointer_gate?.consumeClick()) return;
             last_click_node_time = new Date().getTime();
             // if (parm_user_genesis_tree) {
             //     if (node.is_my) {
@@ -751,6 +1237,7 @@ import { allTrustPathLinks } from './trust-path-button.js';
     Graph.d3Force('link').distance(parm_user_genesis_tree ? ROD_LINK_DISTANCE : 195);
 
     async function collapse_expand(node, refresh=true) {
+        if (service_mode) return;
         if (!node) return;
         if ('lateral_links' in node) {
             if(node.lateral_links.length > 0) {
@@ -863,16 +1350,18 @@ import { allTrustPathLinks } from './trust-path-button.js';
     }
 
     async function make_trust_operation() {
+        if (service_mode) return;
         menu_wrapper.classList.remove("menu-wrapper--active");
         const operation = $('input[name=trust-or-thank]').val();
         if (!(operation in trust_operations)) return;
+        const target_node = node_current;
         const d_op = trust_operations[operation];
-        if (!auth_data && node_current.uuid && data.bot_username) {
+        if (!auth_data && target_node.uuid && data.bot_username) {
             window.location.href =
-                `https://t.me/${data.bot_username}?start=${d_op.start_prefix}-${node_current.username}`;
+                `https://t.me/${data.bot_username}?start=${d_op.start_prefix}-${target_node.username}`;
             return;
         }
-        if (auth_data && node_current.uuid && auth_data.user_uuid != node_current.uuid) {
+        if (auth_data && target_node.uuid && auth_data.user_uuid != target_node.uuid) {
             graph_container.style.cursor = 'wait';
             const api_response = await api_request(
                 api_url + '/api/addoperation', {
@@ -881,7 +1370,7 @@ import { allTrustPathLinks } from './trust-path-button.js';
                     json: {
                         operation_type_id: d_op.op,
                         user_id_from: auth_data.user_uuid,
-                        user_id_to: node_current.uuid,
+                        user_id_to: target_node.uuid,
                     }
                 }
             );
@@ -889,13 +1378,18 @@ import { allTrustPathLinks } from './trust-path-button.js';
                 api_response.ok ||
                 api_response.status == 400 && api_response.data.code && api_response.data.code == 'already'
             ) {
+                if (embedded_group) {
+                    window.parent.postMessage({ type: 'group-graph-changed' }, window.location.origin);
+                    graph_container.style.cursor = null;
+                    return;
+                }
                 // Найти связи, идущие от авторизованного и выполнить необходимое
                 let i_found = -1;
                 for (let i = 0; i < data.links.length; i++) {
                     const link = data.links[i];
                     const source_id = ((typeof link.source) === 'object') ? link.source.id : link.source;
                     const target_id = ((typeof link.target) === 'object') ? link.target.id : link.target;
-                    if (source_id != auth_data.user_id || target_id != node_current.id) continue;
+                    if (source_id != auth_data.user_id || target_id != target_node.id) continue;
                     if (operation == 'trust') {
                         link.attitude = attitudes.trust;
                     } else if (operation == 'thank') {
@@ -904,11 +1398,11 @@ import { allTrustPathLinks } from './trust-path-button.js';
                     i_found = i;
                     break;
                 }
-                if (i_found == -1) {
+        if (i_found == -1) {
                     // не найден link
                     data.links.push({
                         source: auth_data.user_id,
-                        target: node_current.id,
+                        target: target_node.id,
                         // може получить !ok && status == 400 && already только по операции trust
                         attitude: api_response.ok ? api_response.data.currentstate.attitude : attitudes.trust,
                     });
@@ -918,7 +1412,16 @@ import { allTrustPathLinks } from './trust-path-button.js';
                         data.links[i_found].attitude = attitudes.trust;
                     }
                 }
-                set_graph_data(data);
+                if (operation === 'trust' || operation === 'thank') {
+                    const confirmed = data.links.find(link => link.source == auth_data.user_id && link.target == target_node.id) ||
+                        data.links.find(link => link.source && typeof link.source === 'object' && link.source.id == auth_data.user_id && link.target && typeof link.target === 'object' && link.target.id == target_node.id);
+                    if (confirmed && api_response.ok) {
+                        confirmed.attitude = api_response.data.currentstate.attitude;
+                        confirmed.thanks_count = api_response.data.currentstate.thanks_count;
+                    }
+                    if (confirmed && !confirmed_links.includes(confirmed)) confirmed_links.push(confirmed);
+                }
+                set_graph_data(data, true);
                 graph_container.style.cursor = null;
             } else {
                 graph_container.style.cursor = null;
@@ -928,12 +1431,14 @@ import { allTrustPathLinks } from './trust-path-button.js';
     }
 
     document.querySelector(".menu__close-wrap").addEventListener("click", function() {
-        menu_wrapper.classList.remove("menu-wrapper--active")
+        if (service_mode) clear_service_selection();
+        else menu_wrapper.classList.remove("menu-wrapper--active");
     });
     document.querySelector(".btn--add--relatives--close").addEventListener("click", function() {
         menu_wrapper.classList.remove("menu-wrapper--active")
     });
     document.querySelector(".btn--profile").addEventListener("click", function() {
+        if (service_mode) return;
         if (is_double_clicked()) return;
         menu_wrapper.classList.remove("menu-wrapper--active");
         if (node_current.username && data.bot_username) {
@@ -941,32 +1446,35 @@ import { allTrustPathLinks } from './trust-path-button.js';
         }
     });
     document.querySelector(".btn--trust").addEventListener("click", async function() {
+        if (service_mode) return;
         if (is_double_clicked()) return;
         await make_trust_operation();
     });
     document.querySelector(".btn--collapse").addEventListener("click", async function() {
+        if (service_mode) return;
         if (is_double_clicked()) return;
         menu_wrapper.classList.remove("menu-wrapper--active");
         await collapse_expand(node_current);
     });
     document.querySelector(".btn--goto-trust").addEventListener("click", function() {
+        if (service_mode) return;
         if (is_double_clicked()) return;
         menu_wrapper.classList.remove("menu-wrapper--active");
         if (node_current.username) {
-            window.location.href = `${url_path()}?${parm_user_trusts_name}=${node_current.username}`;
+            graph_history.navigate(parm_user_trusts_name, node_current.username);
         }
     });
     document.querySelector(".btn--goto-gen").addEventListener("click", function() {
+        if (service_mode) return;
         if (is_double_clicked()) return;
         menu_wrapper.classList.remove("menu-wrapper--active");
         if (node_current.username) {
-            window.location.href =
-                `${url_path()}?${parm_user_genesis_name}=${node_current.username}` +
-                '&up=on&down=on&depth=2';
+            graph_history.navigate(parm_user_genesis_name, node_current.username);
         }
     });
 
     document.querySelector(".btn--parents").addEventListener("click", function() {
+        if (service_mode) return;
         if (is_double_clicked()) return;
         menu_wrapper.classList.remove("menu-wrapper--active");
         const node = node_current;
@@ -1002,6 +1510,7 @@ import { allTrustPathLinks } from './trust-path-button.js';
     });
 
     document.querySelector(".btn--child").addEventListener("click", function() {
+        if (service_mode) return;
         if (is_double_clicked()) return;
         menu_wrapper.classList.remove("menu-wrapper--active");
         const node = node_current;
@@ -1023,6 +1532,7 @@ import { allTrustPathLinks } from './trust-path-button.js';
     });
 
     document.querySelector(".btn--brosis").addEventListener("click", function() {
+        if (service_mode) return;
         if (is_double_clicked()) return;
         menu_wrapper.classList.remove("menu-wrapper--active");
         const node = node_current;
@@ -1055,6 +1565,7 @@ import { allTrustPathLinks } from './trust-path-button.js';
 
 
     $('#id_form_parent_btn_ok').click(async function() {
+        if (service_mode) return;
         if (!auth_data) return;
         const node = node_current;
         const first_name = $('input[name=parent_name]').val().trim();
@@ -1257,17 +1768,236 @@ import { allTrustPathLinks } from './trust-path-button.js';
         $("#id_form_parent_btn_ok").attr('disabled', $(this).val().trim().length < 5)
     });
 
-    const api_response = await api_request(
-        api_url + api_get_parms,
-        {auth_token: auth_data ? auth_data.auth_token : null}
-    );
+    function mount_graph() {
+        Graph = Graph(graph_container);
+        Graph.cameraPosition({ x: 900, y: 650, z: 1100 }, { x: 0, y: 0, z: 0 }, 0);
+        Graph.d3AlphaDecay(0.08);
+        Graph.cooldownTicks(0);
+        const orbit = Graph.controls();
+        orbit.touches.TWO = THREE.TOUCH.DOLLY_ROTATE;
+        drag_controls = new DragControls([], Graph.camera(), Graph.renderer().domElement);
+        drag_controls.addEventListener('dragstart', event => {
+            const obj = event.object;
+            let graph_obj = obj;
+            while (graph_obj && !graph_obj.__data) graph_obj = graph_obj.parent;
+            const node = graph_obj?.__data;
+            if (!node) return;
+            const controls = Graph.controls();
+            if (node === viewer_node) release_viewer_anchor();
+            active_node_drag = { obj, graph_obj, node, controls, fx: node.fx, fy: node.fy, fz: node.fz,
+                rotate: controls.enableRotate, pan: controls.enablePan };
+            controls.enableRotate = controls.enablePan = false;
+            node.fx = node.x; node.fy = node.y; node.fz = node.z;
+            obj.__dragStart = obj.position.clone();
+            obj.__dragPrevious = obj.position.clone();
+            render_lifecycle.resume();
+            Graph.d3ReheatSimulation();
+        });
+        drag_controls.addEventListener('drag', event => {
+            const state = active_node_drag;
+            if (!state || state.obj !== event.object) return;
+            const obj = event.object;
+            if (obj !== state.graph_obj) {
+                state.graph_obj.position.add(obj.position.clone().sub(obj.__dragPrevious));
+                obj.__dragPrevious.copy(obj.position);
+                obj.position.copy(obj.__dragStart);
+            }
+            const position = state.graph_obj.position;
+            state.node.x = state.node.fx = position.x;
+            state.node.y = state.node.fy = position.y;
+            state.node.z = state.node.fz = position.z;
+            Graph.d3ReheatSimulation();
+        });
+        const finish_node_drag = () => {
+            const state = active_node_drag;
+            if (!state) return;
+            const node = state.node;
+            for (const axis of ['x','y','z']) {
+                const key = `f${axis}`;
+                if (state[key] === undefined) delete node[key]; else node[key] = state[key];
+            }
+            delete state.obj.__dragStart; delete state.obj.__dragPrevious;
+            state.controls.enableRotate = state.rotate; state.controls.enablePan = state.pan;
+            active_node_drag = null;
+            Graph.d3ReheatSimulation();
+        };
+        drag_controls.addEventListener('dragend', finish_node_drag);
+        pointer_gate = bindGraphPointerGate(Graph.renderer().domElement, orbit, drag_controls, finish_node_drag);
+        drag_objects_dirty = true;
+        graph_mounted = true;
+        render_lifecycle = bindRenderLifecycle(Graph, document);
+        fit_graph_viewport();
+        refresh_viewer_anchor = () => {
+            if (!viewer_anchor_active) return;
+            if (viewer_anchor_refresh_frame !== null) return;
+            viewer_anchor_refresh_frame = requestAnimationFrame(() => {
+                viewer_anchor_refresh_frame = null;
+                if (!viewer_anchor_active) return;
+                if (viewer_node && viewer_node.__threeObj) {
+                    anchor_viewer_node(viewer_node.__threeObj, viewer_node);
+                }
+                refresh_viewer_links();
+                render_lifecycle.resume();
+            });
+        };
+        Graph.controls().addEventListener('change', refresh_viewer_anchor);
+        window.addEventListener('resize', () => {
+            fit_graph_viewport();
+            refresh_viewer_anchor();
+        }, {passive: true});
+        window.addEventListener('orientationchange', fit_graph_viewport, {passive: true});
+        if (window.visualViewport) {
+            window.visualViewport.addEventListener('resize', () => {
+                fit_graph_viewport();
+                refresh_viewer_anchor();
+            }, {passive: true});
+        }
+        Graph.onEngineTick(() => {
+            if (drag_objects_dirty) {
+                syncGraphDragObjects(drag_controls, Graph.graphData().nodes);
+                drag_objects_dirty = false;
+            }
+            render_lifecycle.keepAlive();
+        }).onEngineStop(render_lifecycle.idle);
+        document.querySelector('#reset-view-button').addEventListener('click', () => {
+            reset_graph_view();
+        });
+        graph_search_input.addEventListener('input', render_graph_search_results);
+        graph_search_clear.addEventListener('click', clear_graph_search);
+        graph_search_toggle.addEventListener('click', () => set_graph_search_open(graph_search_body.hidden));
+        graph_search_body.addEventListener('keydown', event => {
+            if (event.key === 'Escape') set_graph_search_open(false);
+        });
+        trust_path_button.addEventListener('click', toggle_trust_path);
+        graph_loading_retry.addEventListener('click', () => window.location.reload());
+        if (service_mode) {
+            const refresh_service_graph = () => {
+                service_reader.refresh().catch(() => set_graph_loading('Не удалось обновить участников офера.'));
+            };
+            window.addEventListener('focus', refresh_service_graph);
+            document.addEventListener('visibilitychange', () => {
+                if (document.visibilityState === 'visible') refresh_service_graph();
+            });
+        }
+    }
+
+    if (service_mode) {
+        service_reader = createServiceParticipantsReader({
+            request: api_request, apiUrl: api_url, offerSid: service_offer_sid,
+            getAuth: () => check_auth(false), onData: apply_service_graph, onDenied: clear_service_graph,
+        });
+    }
+    mount_graph();
+    set_graph_data(data);
+
+    function wait_graph_frame() {
+        if (graph_load_controller.signal.aborted) return Promise.reject(new Error('Graph load aborted'));
+        return new Promise((resolve, reject) => {
+            const cleanup = () => {
+                document.removeEventListener('visibilitychange', visible);
+                graph_load_controller.signal.removeEventListener('abort', abort);
+                if (frame !== null) cancelAnimationFrame(frame);
+            };
+            let frame = null;
+            const abort = () => { cleanup(); reject(new Error('Graph load aborted')); };
+            const visible = () => {
+                if (document.visibilityState !== 'visible') return;
+                document.removeEventListener('visibilitychange', visible);
+                frame = requestAnimationFrame(() => { cleanup(); resolve(); });
+            };
+            graph_load_controller.signal.addEventListener('abort', abort, { once: true });
+            if (document.visibilityState === 'visible') visible();
+            else document.addEventListener('visibilitychange', visible);
+        });
+    }
+
+    let node_batch_size = 32;
+    async function append_graph_nodes(batch) {
+        for (let offset = 0; offset < batch.length;) {
+            await wait_graph_frame();
+            const started = performance.now();
+            const consumed = Math.min(node_batch_size, batch.length - offset);
+            data.nodes = mergeGraphNodes(data.nodes, batch.slice(offset, offset + consumed), presentation_viewer);
+            offset += consumed;
+            graph_node_count = data.nodes.filter(node => !node.presentationOnly).length;
+            set_graph_data(data, true);
+            set_graph_loading(`Загружаем людей… ${graph_node_count}`);
+            const elapsed = performance.now() - started;
+            node_batch_size = elapsed > 18 ? Math.max(32, Math.floor(node_batch_size / 2)) : Math.min(256, node_batch_size + 32);
+        }
+    }
+
+    async function append_graph_links(batch) {
+        const reduced_motion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        const size = reduced_motion ? batch.length : 256;
+        for (let offset = 0; offset < batch.length;) {
+            if (offset && !reduced_motion) await wait_graph_frame();
+            const consumed = Math.min(size, batch.length - offset);
+            data.links = mergeGraphLinks(data.links, batch.slice(offset, offset + consumed), data.nodes);
+            offset += consumed;
+            set_graph_data(data, true);
+            set_graph_loading(`Добавляем связи… ${data.links.length}`);
+        }
+    }
+
+    let api_response;
+    if (embedded_group) {
+        api_response = await new Promise(resolve => {
+            let first = true;
+            window.addEventListener('message', event => {
+                if (!isGroupGraphMessage(event, window.parent, window.location.origin)) return;
+                if (first) {
+                    first = false;
+                    resolve({ ok: true, data: event.data.data });
+                } else {
+                    data = event.data.data;
+                    set_graph_data(data);
+                }
+            });
+            window.parent.postMessage({ type: 'group-graph-ready' }, window.location.origin);
+        });
+    } else if (service_mode) {
+        try {
+            const scoped = await service_reader.refresh();
+            api_response = { ok: true, data: scoped ? { nodes: scoped.nodes, links: scoped.links } : data };
+        } catch (error) {
+            clear_service_graph();
+            set_graph_loading(error.message || 'Не удалось загрузить участников офера.', true);
+            api_response = { ok: true, data };
+        }
+    } else {
+        try { api_response = await api_request(
+            api_url + api_get_parms,
+            {
+                auth_token: auth_data ? auth_data.auth_token : null,
+                onProgress: update_graph_loading,
+                signal: graph_load_controller.signal,
+                ...(service_mode || parm_user_genesis_tree ? {} : {
+                    onGraphNodes: append_graph_nodes,
+                    onGraphNodesComplete: async () => set_graph_loading(`Добавляем связи… ${graph_node_count} людей загружено`),
+                }),
+            }
+        ); } catch (error) {
+            if (graph_load_controller.signal.aborted) return;
+            set_graph_loading(error.message || 'Не удалось загрузить граф.', true);
+            return;
+        }
+    }
     if (api_response.ok) {
+        set_graph_loading(service_mode && service_denied ? 'Нет доступа к участникам этого офера.' : 'Подготовка графа…');
+        const progressive_nodes = data.nodes;
         data = api_response.data;
+        if (!embedded_group && !service_mode && !parm_user_genesis_tree) data.nodes = mergeGraphNodes(progressive_nodes, data.nodes || [], presentation_viewer);
+        const snapshot_links = data.links || [];
+        if (!embedded_group && !service_mode && !parm_user_genesis_tree) data.links = confirmed_links.slice();
         if (parm_user_genesis_tree) {
             root_node = data.root_node;
             nodes_by_id = data.nodes_by_id;
         }
-        if (parm_tg_group_chat_id && data.tg_group) {
+        if (service_mode) {
+            document.querySelector('.menu__btns').classList.add('display--none');
+            trust_path_button.hidden = true;
+        } else if (parm_tg_group_chat_id && data.tg_group) {
             document.title =
                 data.tg_group.title +
                 ': доверия в ' + (data.tg_group == 'channel' ? 'канале' : 'группе') +
@@ -1281,22 +2011,7 @@ import { allTrustPathLinks } from './trust-path-button.js';
         } else if (parm_videoid && data.title) {
             document.title = 'Голоса по видео: ' + data.title + ', благо Рода';
         }
-        Graph = Graph(graph_container);
-        render_lifecycle = bindRenderLifecycle(Graph, document);
-        const refresh_viewer_anchor = () => {
-            if (viewer_anchor_active) {
-                render_lifecycle.resume();
-            }
-        };
-        Graph.controls().addEventListener('change', refresh_viewer_anchor);
-        window.addEventListener('resize', refresh_viewer_anchor, {passive: true});
-        Graph.onEngineTick(render_lifecycle.keepAlive).onEngineStop(render_lifecycle.idle);
-        document.querySelector('#reset-view-button').addEventListener('click', () => {
-            clear_trust_path_highlight();
-            release_viewer_anchor();
-            Graph.zoomToFit(750, 40);
-        });
-        trust_path_button.addEventListener('click', toggle_trust_path);
+
         if (parm_user_genesis_tree) {
             // if (!parm_up && !parm_down) {
                 // nodes_by_id[root_node.id].collapsed = true;
@@ -1308,8 +2023,24 @@ import { allTrustPathLinks } from './trust-path-button.js';
                 node.first_name_orig = node.first_name;
             }
             set_graph_data(get_pruned_tree());
-        } else set_graph_data(data);
+        } else if (embedded_group || service_mode) {
+            set_graph_data(data, true);
+        } else {
+            set_graph_data(data, true);
+            try { await append_graph_links(snapshot_links); }
+            catch (error) {
+                if (!graph_load_controller.signal.aborted) set_graph_loading(error.message || 'Не удалось загрузить связи.', true);
+                return;
+            }
+        }
         update_trust_path_visibility();
+        graph_loading_active = false;
+        const reduced_motion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        Graph.cooldownTicks(reduced_motion ? 0 : 60);
+        if (!reduced_motion) Graph.d3ReheatSimulation();
+        if (!(service_mode && service_denied)) hide_graph_loading();
+    } else {
+        set_graph_loading('Не удалось загрузить граф.', true);
     }
 // ----------
 })();

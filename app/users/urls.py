@@ -4,8 +4,18 @@ from django.views.generic.base import RedirectView
 from django.conf import settings
 
 from . import views
+from .service_booking import ServiceBookingAPI
+from .evening import EveningAPI
+from .service_maps import GroupMapAPI, ServiceMapAPI, ServiceParticipantsAPI, ServiceParticipantPointAPI, ServiceOfferSendAPI
 
 urlpatterns = [
+    re_path(r'^api/group/evening/?$', EveningAPI.as_view()),
+    re_path(r'^api/group/map/?$', GroupMapAPI.as_view()),
+    re_path(r'^api/service/map/?$', ServiceMapAPI.as_view()),
+    re_path(r'^api/service/participants/?$', ServiceParticipantsAPI.as_view()),
+    re_path(r'^api/service/participant-point/?$', ServiceParticipantPointAPI.as_view()),
+    re_path(r'^api/service/send/?$', ServiceOfferSendAPI.as_view()),
+    re_path(r'^api/service/booking/?$', ServiceBookingAPI.as_view()),
     re_path(r'^api/auth/signup/incognito/?$', views.api_auth_signup_incognito),
 
     re_path(r'^api/getprofileinfo/?$', views.api_get_profileinfo),

@@ -8,12 +8,12 @@
 
     <!-- Для авторизации страницы через телеграм бот: js, css (начало) -->
     <script type="text/javascript" src="/js/clipboard-lite.js?v=20260617T025615Z"></script>
-    <link type="text/css" rel="stylesheet" href="/css/funcs.cfeff327ed20d9fb.css?v=20260720T055656Z" />
+    <link type="text/css" rel="stylesheet" href="/css/funcs.cfeff327ed20d9fb.css?v=20260830T151400Z" />
     <!--    js/local_settings.js может и не быть (ничего страшного).
             Для запуска функций в funcs.js из других доменов
     -->
     <script type="text/javascript" src="/js/local_settings.js?v=20260617T025615Z"></script>
-    <script type="text/javascript" src="/js/funcs.bdd3e8ce2968d4ce.js"></script>
+    <script type="text/javascript" src="/js/funcs.9a83af661c77de47.js"></script>
     <!-- Для авторизации страницы через телеграм бот: js, css (конец) -->
 
 
@@ -39,6 +39,20 @@
             text-align: center;
             touch-action: manipulation;
         }
+        #service-offer-context {
+            position: fixed;
+            top: 12px;
+            left: 12px;
+            z-index: 10;
+            max-width: min(70vw, 420px);
+            padding: 10px 14px;
+            border: 1px solid #d1d5db;
+            border-radius: 8px;
+            background: rgba(255, 255, 255, 0.94);
+            color: #222;
+            font: 600 14px/1.35 sans-serif;
+        }
+        #service-offer-context[hidden] { display: none; }
         #show-trust-path-button {
             position: fixed;
             top: 64px;
@@ -56,14 +70,116 @@
             text-align: center;
             touch-action: manipulation;
         }
+        #graph-search {
+            position: fixed;
+            top: 116px;
+            left: 12px;
+            z-index: 10;
+            width: fit-content;
+            font: 14px/1.35 sans-serif;
+        }
+        #graph-search-toggle {
+            width: 44px;
+            height: 44px;
+            border: 1px solid #888;
+            border-radius: 50%;
+            background: rgba(255, 255, 255, 0.94);
+            color: #222;
+            font-size: 22px;
+            touch-action: manipulation;
+        }
+        #graph-search-body { width: min(260px, calc(100vw - 24px)); }
+        #graph-search-body[hidden] { display: none; }
+        #graph-search-row { display: flex; gap: 4px; }
+        #graph-search-input {
+            box-sizing: border-box;
+            min-width: 0;
+            flex: 1;
+            height: 40px;
+            padding: 8px 10px;
+            border: 1px solid #888;
+            border-radius: 8px;
+            background: rgba(255, 255, 255, 0.96);
+            color: #222;
+        }
+        #graph-search-clear {
+            width: 40px;
+            border: 1px solid #888;
+            border-radius: 8px;
+            background: rgba(255, 255, 255, 0.96);
+            color: #222;
+            font-size: 20px;
+        }
+        #graph-search-results:not(:empty), #graph-search-status:not(:empty) {
+            margin-top: 4px;
+            padding: 4px;
+            border: 1px solid #d1d5db;
+            border-radius: 8px;
+            background: rgba(255, 255, 255, 0.97);
+        }
+        #graph-search-results { display: grid; max-height: min(40vh, 280px); overflow-y: auto; }
+        #graph-search-results button {
+            padding: 8px;
+            border: 0;
+            border-radius: 4px;
+            background: transparent;
+            color: #222;
+            text-align: left;
+        }
+        #graph-search-results button[aria-selected="true"], #graph-search-results button:hover { background: #fef3c7; }
+        #graph-search-status { color: #444; padding: 8px; }
+        #graph-back-button {
+            position: fixed;
+            bottom: 12px;
+            left: 12px;
+            z-index: 10;
+            min-width: 72px;
+            height: 44px;
+            padding: 0 14px;
+            border: 1px solid #888;
+            border-radius: 8px;
+            background: rgba(255, 255, 255, 0.94);
+            color: #222;
+            font: 600 14px/1 sans-serif;
+            touch-action: manipulation;
+        }
+        #graph-loading {
+            position: fixed;
+            top: 12px;
+            left: 50%;
+            transform: translateX(-50%);
+            z-index: 9;
+            padding: 10px 14px;
+            border-radius: 8px;
+            background: rgba(255, 255, 255, 0.96);
+            color: #000;
+            font: 700 16px/1.4 sans-serif;
+            text-align: center;
+            box-shadow: 0 2px 10px #0002;
+        }
+        #graph-loading[hidden] { display: none; }
     </style>
   <script type="module" defer src="/main.js"></script>
 </head>
 
 <body>
     <div id="3d-graph" style="margin: 0;width: 100%;height: 100%"></div>
-    <button id="reset-view-button" type="button" title="Сбросить вид" aria-label="Сбросить вид">↺</button>
+    <div id="service-offer-context" role="status" hidden></div>
+    <div id="graph-loading" role="status" aria-live="polite"><span id="graph-loading-text">Загружаем людей…</span> <button id="graph-loading-retry" type="button" hidden>Повторить загрузку</button></div>
+    <button id="reset-view-button" type="button" title="Показать всех" aria-label="Показать всех">↺</button>
     <button id="show-trust-path-button" type="button" title="Подсветить все пути доверия" aria-label="Подсветить все пути доверия" aria-pressed="false" hidden>↝</button>
+    <button id="graph-back-button" type="button" aria-label="Назад" hidden>Назад</button>
+    <section id="graph-search" aria-label="Поиск среди загруженных">
+        <button id="graph-search-toggle" type="button" aria-label="Открыть поиск" aria-expanded="false" aria-controls="graph-search-body">🔍</button>
+        <div id="graph-search-body" hidden>
+          <div id="graph-search-row">
+            <input id="graph-search-input" type="search" role="combobox" aria-label="Поиск среди загруженных" aria-controls="graph-search-results" aria-expanded="false" aria-autocomplete="list" placeholder="Поиск среди загруженных" />
+            <button id="graph-search-clear" type="button" aria-label="Очистить поиск" title="Очистить поиск" hidden>×</button>
+          </div>
+          <div id="graph-search-results" role="listbox" aria-label="Загруженные люди"></div>
+          <div id="graph-search-status" role="status" aria-live="polite"></div>
+        </div>
+    </section>
 
     <!-- Для авторизации страницы через телеграм бот: html (начало) -->
     <div id="dialogModal" class="d-modal">

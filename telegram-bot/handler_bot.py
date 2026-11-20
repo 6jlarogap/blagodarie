@@ -580,7 +580,7 @@ async def show_start(message, state, set_state=True):
             await state.set_state(FSMagreeToRules.ask)
         await message.reply(
             response,
-            reply_markup=InlineKeyboardMarkup(inline_keyboard=[ [inline_btn_agree] ])
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[inline_btn_agree]])
         )
 
 @router.message(
@@ -604,6 +604,33 @@ async def cmd_start(message: Message, state: FSMContext):
     status_sender, response_sender = await Misc.post_tg_user(message.from_user)
     if status_sender != 200:
         await message.reply(Misc.MSG_ERROR_API)
+        return
+    if arg.startswith('svce-'):
+        from handler_universal_offer import UniversalOffer
+        try:
+            sid = UniversalOffer.parse_enrollment_link(arg[5:])
+        except ValueError:
+            await message.reply('Некорректная ссылка регистрации офера.')
+            return
+        await UniversalOffer.enroll(message, state, response_sender, sid)
+        return
+    if arg.startswith('svcp-'):
+        from handler_universal_offer import UniversalOffer
+        try:
+            sid, recipient_sid = UniversalOffer.parse_personal_link(arg[5:])
+        except ValueError:
+            await message.reply('Некорректная персональная ссылка офера.')
+            return
+        await UniversalOffer.open(message, state, response_sender, sid, recipient_sid=recipient_sid)
+        return
+    if arg.startswith('svc-'):
+        from handler_universal_offer import UniversalOffer
+        try:
+            sid = UniversalOffer.parse_link(arg[4:])
+        except ValueError:
+            await message.reply('Некорректная ссылка на офер.')
+            return
+        await UniversalOffer.open(message, state, response_sender, sid)
         return
     if m := re.search(r'^(t|th)\-([0-9a-z]{10})$', arg, flags=re.I):
         status_to, profile_to = await Misc.get_user_by_sid(m.group(2))
@@ -749,8 +776,17 @@ async def cmd_start(message: Message, state: FSMContext):
             return
         profile_to = await MeetId.profile_by_meetId(m.group(1))
         if profile_to:
-            data = dict(profile_from = response_sender, profile_to=profile_to)
-            await process_meet_from_deeplink_and_command(message, state, data)
+            data = dict(profile_from=response_sender, profile_to=profile_to)
+            if response_sender['did_meet']:
+                await process_meet_from_deeplink_and_command(message, state, data)
+            elif response_sender.get('created'):
+                await state.update_data(
+                    meet_id=m.group(1),
+                    meet_inviter_sid=profile_to.get('username', ''),
+                )
+                await show_start(message, state)
+            else:
+                await process_meet_from_deeplink_and_command(message, state, data)
 
     elif arg == 'setplace':
         await Misc.prompt_location(message, state)
@@ -799,10 +835,14 @@ async def cmd_getowned(message: Message, state: FSMContext):
     F.text,
     F.chat.type.in_((ChatType.PRIVATE,)),
     StateFilter(None),
-    Command(re.compile('^offer|offer_multi$', flags=re.I)),
+    Command(re.compile('^(offer|offer_multi)$', flags=re.I)),
 )
 async def cmd_offer(message: Message, state: FSMContext):
     logging.debug(f"Executing cmd_offer command - User: {message.from_user.username} (ID: {message.from_user.id}), Message: {message.text}")
+    if re.fullmatch(r'/offer(?:@\w+)?\s*', message.text, flags=re.I):
+        from handler_universal_offer import UniversalOffer
+        await UniversalOffer.start(message, state)
+        return
     from handler_offer import Offer
     await Offer.cmd_offer(message, state)
 
@@ -816,6 +856,25 @@ async def cmd_rent(message: Message, state: FSMContext):
     logging.debug(f"Executing cmd_rent command - User: {message.from_user.username} (ID: {message.from_user.id}), Message: {message.text}")
     from handler_rental import Rental
     await Rental.cmd_rent(message, state)
+
+
+@router.message(
+    F.text,
+    F.chat.type.in_((ChatType.PRIVATE,)),
+    StateFilter(None),
+    Command(re.compile('^offers$', flags=re.I)),
+)
+async def cmd_offers(message: Message, state: FSMContext):
+    await message.reply(
+        'Карта предложений',
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+            Misc.make_launch_button(
+                text='Открыть карту',
+                redirect_path=settings.FRONTEND_HOST.rstrip('/') + '/offer/?service=on',
+                keep_user_data='on',
+            ),
+        ]]),
+    )
 
 
 @router.message(
@@ -887,6 +946,22 @@ async def cmd_quit(message: Message, state: FSMContext):
 
 # Команды в бот закончились.
 # Просто сообщение в бот. Должно здесь идти после всех команд в бот
+
+@router.message(F.chat.type.in_((ChatType.PRIVATE,)), StateFilter(None),
+                Command('myoffers', 'bookings', 'requests'))
+async def cmd_personal_list(message: Message, state: FSMContext):
+    from handler_universal_offer import UniversalOffer
+    from handler_service_booking import ServiceBooking
+    await state.clear()
+    profile = await UniversalOffer.actor(message, message.from_user)
+    if not profile:
+        return
+    command = message.text.split()[0].split('@')[0].lower()
+    if command == '/myoffers':
+        await UniversalOffer.listing(message, profile)
+    else:
+        await ServiceBooking.listing(message, profile, 'i:a:0:-' if command == '/requests' else 'o:a:0:-')
+
 
 @router.message(F.chat.type.in_((ChatType.PRIVATE,)), StateFilter(None))
 async def message_to_bot(message: Message, state: FSMContext):
@@ -1069,6 +1144,9 @@ async def message_to_bot(message: Message, state: FSMContext):
 
 
 commands_dict = {
+    'myoffers': cmd_personal_list,
+    'bookings': cmd_personal_list,
+    'requests': cmd_personal_list,
     'graph': cmd_graph,
     'ya': cmd_ya,
     'update_profile': cmd_update_profile,
@@ -1077,12 +1155,21 @@ commands_dict = {
     'new_person': cmd_new_person,
     'new_org': cmd_new_org,
     'findperson': cmd_find,
+    'findpotr': cmd_find,
+    'findvozm': cmd_find,
     'setplace': cmd_setplace,
     'meet': cmd_meet,
     'start': cmd_start,
     'stat': cmd_stat,
     'map': cmd_map,
     'feedback': cmd_feedback,
+    'trust': cmd_trust_thank,
+    'thank': cmd_trust_thank,
+    'vpn': cmd_vpn,
+    'fresh': cmd_fresh,
+    'my_usage': cmd_my_usage,
+    'vpn_dashboard': cmd_vpn_dashboard,
+    'connect_friend': cmd_connect_friend,
     'getowned': cmd_getowned,
     'offer': cmd_offer,
     'offer_multi': cmd_offer,
@@ -1095,7 +1182,7 @@ commands_dict = {
 }
 
 
-async def is_it_command(message: Message, state: FSMContext, excepts=[]):
+async def is_it_command(message: Message, state: FSMContext, excepts=()):
     """
     Проверка, не обнаружилась ли команда, когда от пользователя ждут данных
 
@@ -1107,7 +1194,12 @@ async def is_it_command(message: Message, state: FSMContext, excepts=[]):
         message_text = Misc.strip_text(message.text).lower()
         m = re.search(r'^\/(\S+)', message_text)
         if m:
-            command = m.group(1)
+            command = m.group(1).split('@', 1)[0]
+            if command == 'cancel':
+                if state:
+                    await state.clear()
+                await message.reply(Misc.MSG_YOU_CANCELLED_INPUT)
+                return True
             if command in commands_dict and command not in excepts:
                 if state:
                     await state.clear()
@@ -1118,7 +1210,20 @@ async def is_it_command(message: Message, state: FSMContext, excepts=[]):
                 ))
                 result = True
                 await commands_dict[command](message, state)
+            elif command not in excepts:
+                await message.reply('Неизвестная команда /%s' % m.group(1))
+                result = True
     return result
+
+
+@router.message(
+    F.text,
+    F.chat.type.in_((ChatType.PRIVATE,)),
+    StateFilter('*'),
+    F.text.regexp(r'^/'),
+)
+async def interrupt_command(message: Message, state: FSMContext):
+    await is_it_command(message, state)
 
 
 @router.message(F.chat.type.in_((ChatType.PRIVATE,)), StateFilter(FSMgeo.geo))
@@ -1130,12 +1235,21 @@ async def process_location_input(message: Message, state: FSMContext):
     if message.content_type == ContentType.TEXT:
         if await is_it_command(message, state):
             return
-    else:
-        logging.debug(f"Invalid content type for location input - User: {message.from_user.username} (ID: {message.from_user.id})")
-        await message.answer(Misc.MSG_ERR_GEO, reply_markup=Misc.reply_markup_cancel_row())
+    elif message.content_type != ContentType.LOCATION or not Misc.valid_coordinates(
+        getattr(message.location, 'latitude', None),
+        getattr(message.location, 'longitude', None),
+    ):
+        logging.debug(f"Invalid location input - User: {message.from_user.username} (ID: {message.from_user.id})")
+        await message.reply(Misc.MSG_ERR_GEO, reply_markup=Misc.reply_markup_cancel_row())
         return
-    await put_location(message, state, show_card=True)
-    await state.clear()
+    data = await state.get_data()
+    profile = await put_location(message, state, show_card=not data.get('meet_location_preview'))
+    if profile:
+        if data.get('meet_location_preview'):
+            from handler_callbacks import meet_show_preview
+            await meet_show_preview(state, profile)
+        else:
+            await state.clear()
 
 
 @router.message(F.chat.type.in_((ChatType.PRIVATE,)), StateFilter(FSMquery.ask))
@@ -1203,34 +1317,40 @@ async def put_location(message, state, show_card=False):
     user_uuid = data.get('uuid')
     latitude = longitude = None
     tg_user_sender = message.from_user
+    if message.content_type == ContentType.LOCATION:
+        coordinates = Misc.valid_coordinates(
+            getattr(message.location, 'latitude', None),
+            getattr(message.location, 'longitude', None),
+        )
+    else:
+        coordinates = Misc.check_location_str(message.text)
+    latitude, longitude = coordinates
+    if latitude is None or longitude is None:
+        logging.debug(f"Invalid location format - User: {message.from_user.username} (ID: {message.from_user.id})")
+        await message.reply(Misc.MSG_ERR_GEO, reply_markup=Misc.reply_markup_cancel_row())
+        return result
     status_sender, response_sender = await Misc.post_tg_user(tg_user_sender)
     if status_sender == 200:
         if not user_uuid:
             user_uuid = response_sender.get('uuid')
-        latitude, longitude = Misc.check_location_str(message.text)
-        if latitude is None or longitude is None:
-            logging.debug(f"Invalid location format - User: {message.from_user.username} (ID: {message.from_user.id}), Input: {message.text}")
-            await message.answer(Misc.MSG_ERR_GEO, reply_markup=Misc.reply_markup_cancel_row())
-            return
+        status, response = await Misc.put_user_properties(
+            uuid=user_uuid,
+            latitude=latitude,
+            longitude=longitude,
+        )
+        if status == 200:
+            result = response
+            if show_card:
+                await Misc.show_card(
+                    profile=response,
+                    profile_sender=response_sender,
+                    tg_user_sender=tg_user_sender,
+                    use_mini_app=True,
+                )
+                await message.reply('Координаты записаны', reply_markup=reply_markup)
         else:
-            status, response = await Misc.put_user_properties(
-                uuid=user_uuid,
-                latitude = latitude,
-                longitude = longitude,
-            )
-            if status == 200:
-                result = response
-                if show_card:
-                    await Misc.show_card(
-                        profile=response,
-                        profile_sender=response_sender,
-                        tg_user_sender=tg_user_sender,
-                        use_mini_app=True,
-                    )
-                    await message.reply('Координаты записаны', reply_markup=reply_markup)
-            else:
-                logging.debug(f"Failed to save location - User: {message.from_user.username} (ID: {message.from_user.id}), Status: {status}")
-                await message.reply('Ошибка записи координат', reply_markup=reply_markup)
+            logging.debug(f"Failed to save location - User: {message.from_user.username} (ID: {message.from_user.id}), Status: {status}")
+            await message.reply('Ошибка записи координат', reply_markup=reply_markup)
     return result
 
 
@@ -1248,16 +1368,16 @@ async def process_meet_from_deeplink_and_command(message, state, data):
                 pass
             else:
                 await bot.send_message(
-                    message.from_user.id,
+                    message.chat.id,
                     text='Присоединиться к игре можно только по ссылке-приглашению участника',
                 )
                 return
 
     if profile_from['did_meet']:
-        await Misc.show_edit_meet(message.from_user.id, profile_from)
+        await Misc.show_edit_meet(message.chat.id, profile_from)
     else:
         text = \
-'''Добро пожаловать в игру знакомств! Цель игры - соединить одиноких людей!
+'''Добро пожаловать в игру знакомств! Цель игры - соединить половины - в целое!
 
 Чтобы играть:
 - нажмите "Участвовать",
@@ -1284,7 +1404,7 @@ async def process_meet_from_deeplink_and_command(message, state, data):
         logging.info(f'MEET_LOG: {profile_from["first_name"]} ({profile_from["username"]}) got meet game invitation')
         buttons = [ [inline_btn_do] ]
         await bot.send_message(
-            message.from_user.id,
+            message.chat.id,
             text=text,
             reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),
         )
@@ -1379,6 +1499,21 @@ async def cbq_agree_to_rules(callback: CallbackQuery, state: FSMContext):
     status_sender, response_sender = await Misc.post_tg_user(callback.from_user)
     if status_sender != 200:
         await callback.answer(Misc.MSG_ERROR_API, show_alert=True)
+        return
+    data = await state.get_data()
+    meet_id = data.get('meet_id')
+    if meet_id:
+        profile_to = await MeetId.profile_by_meetId(meet_id)
+        await state.clear()
+        await callback.answer()
+        if profile_to:
+            await process_meet_from_deeplink_and_command(
+                callback.message,
+                state,
+                dict(profile_from=response_sender, profile_to=profile_to),
+            )
+        else:
+            await callback.message.reply('Ссылка-приглашение больше не действует')
         return
     await Misc.show_card(
         profile=response_sender,

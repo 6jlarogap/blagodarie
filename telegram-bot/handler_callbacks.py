@@ -23,7 +23,7 @@ import logging
 import settings
 
 from common import Misc, OperationType, KeyboardType, Rcache, MeetId, TgDesc
-from common import FSMnewPerson, FSMdelete
+from common import FSMnewPerson, FSMdelete, FSMgeo
 
 import me
 dp, bot, bot_data = me.dp, me.bot, me.bot_data
@@ -51,6 +51,7 @@ class FSMmeet(StatesGroup):
     ask_gender = State()
     ask_dob = State()
     ask_tgdesc = State()
+    preview = State()
 
 class FSMexistingIOF(StatesGroup):
     ask = State()
@@ -89,6 +90,17 @@ class FSMaskMoney(StatesGroup):
         KeyboardType.SEP,
         )))
 async def cbq_cancel_any(callback: CallbackQuery, state: FSMContext):
+    data = await state.get_data() if state else {}
+    if (
+        data.get('meet_preview_edit')
+        and data.get('uuid')
+        and data.get('tg_user_sender_id') == callback.from_user.id
+    ):
+        status_sender, profile_sender = await Misc.post_tg_user(callback.from_user)
+        if status_sender == 200 and profile_sender and profile_sender.get('uuid') == data['uuid']:
+            await meet_show_preview(state, profile_sender)
+            await callback.answer()
+            return
     reply_code = Misc.callback_part(callback, 1)
     if reply_code and Misc.CANCEL_BTN_REPLIES.get(reply_code):
         reply = Misc.CANCEL_BTN_REPLIES[reply_code]
@@ -445,6 +457,84 @@ async def meet_quest_tgdesc(state):
     )
 
 
+async def meet_quest_location(state, profile):
+    data = await state.get_data()
+    coordinates = Misc.valid_coordinates(profile.get('latitude'), profile.get('longitude'))
+    text = Misc.MSG_LOCATION
+    buttons = []
+    if coordinates:
+        place = html.quote(profile.get('address') or '%.6f, %.6f' % coordinates)
+        text += '\n\nСейчас: %s' % place
+        buttons.append([InlineKeyboardButton(
+            text='Использовать это место',
+            callback_data=Misc.CALLBACK_DATA_KEY_TEMPLATE % dict(
+                keyboard_type=KeyboardType.MEET_LOCATION_USE,
+                sep=KeyboardType.SEP,
+            ),
+        )])
+    buttons.append([InlineKeyboardButton(
+        text='Пропустить',
+        callback_data=Misc.CALLBACK_DATA_KEY_TEMPLATE % dict(
+            keyboard_type=KeyboardType.MEET_LOCATION_SKIP, sep=KeyboardType.SEP,
+        ),
+    )])
+    buttons.append([Misc.inline_button_cancel()])
+    await state.update_data(meet_location_preview=True, uuid=profile.get('uuid') or data.get('uuid'))
+    await state.set_state(FSMgeo.geo)
+    await bot.send_message(
+        chat_id=data['tg_user_sender_id'],
+        text=text,
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),
+        reply_to_message_id=data.get('message_id'),
+    )
+
+
+async def meet_show_preview(state, profile):
+    data = await state.get_data()
+    data.pop('meet_preview_edit', None)
+    await state.set_data(data)
+    await state.set_state(FSMmeet.preview)
+    await Misc.show_edit_meet(
+        data['tg_user_sender_id'],
+        profile,
+        preview=True,
+    )
+
+
+@router.callback_query(F.data.regexp(Misc.RE_KEY_SEP % (
+        f'{KeyboardType.MEET_LOCATION_USE}|{KeyboardType.MEET_LOCATION_CHANGE}|{KeyboardType.MEET_LOCATION_SKIP}',
+        KeyboardType.SEP,
+    )), StateFilter(FSMgeo.geo))
+@router.callback_query(F.data.regexp(Misc.RE_KEY_SEP % (
+        f'{KeyboardType.MEET_LOCATION_USE}|{KeyboardType.MEET_LOCATION_CHANGE}|{KeyboardType.MEET_LOCATION_SKIP}',
+        KeyboardType.SEP,
+    )), StateFilter(FSMmeet.preview))
+async def cbq_meet_location(callback: CallbackQuery, state: FSMContext):
+    action = Misc.callback_int_part(callback, 0)
+    if action not in (KeyboardType.MEET_LOCATION_USE, KeyboardType.MEET_LOCATION_CHANGE, KeyboardType.MEET_LOCATION_SKIP):
+        await Misc.answer_callback_notice(callback)
+        return
+    data = await state.get_data()
+    status_sender, profile_sender = await Misc.post_tg_user(callback.from_user)
+    if status_sender != 200 or profile_sender.get('uuid') != data.get('uuid'):
+        await state.clear()
+        await Misc.answer_callback_notice(callback, Misc.MSG_CALLBACK_AUTH)
+        return
+    if action == KeyboardType.MEET_LOCATION_USE and not Misc.valid_coordinates(
+        profile_sender.get('latitude'), profile_sender.get('longitude')
+    ):
+        await callback.answer()
+        await meet_quest_location(state, profile_sender)
+        return
+    await callback.answer()
+    if action in (KeyboardType.MEET_LOCATION_USE, KeyboardType.MEET_LOCATION_SKIP):
+        await state.update_data(meet_location_skipped=action == KeyboardType.MEET_LOCATION_SKIP)
+        await meet_show_preview(state, profile_sender)
+    else:
+        await state.update_data(meet_location_preview=True)
+        await Misc.prompt_location(callback.message, state, uuid=profile_sender['uuid'])
+
+
 @router.message(F.chat.type.in_((ChatType.PRIVATE,)), StateFilter(FSMmeet.ask_tgdesc))
 async def process_message_meet_tgdesc(message: Message, state: FSMContext):
     if await is_it_command(message, state):
@@ -462,9 +552,11 @@ async def process_message_meet_tgdesc(message: Message, state: FSMContext):
             return
         data.update(tgdesc_first=is_first)
         logging.info(f'MEET_LOG: {data["first_name"]} ({data["username"]}) entered description')
-    await state.clear()
-    if status == 200:
-        await meet_do_or_revoke(data)
+        if data.get('meet_preview'):
+            await meet_quest_location(state, response)
+        else:
+            await state.clear()
+            await meet_do_or_revoke(data)
 
 
 @router.message(F.text, F.chat.type.in_((ChatType.PRIVATE,)), StateFilter(FSMmeet.ask_dob))
@@ -502,9 +594,12 @@ async def process_message_meet_dob(message: Message, state: FSMContext):
             await state.set_state(FSMmeet.ask_tgdesc)
             await meet_quest_tgdesc(state)
         else:
-            await state.clear()
             data.update(dob=dob)
-            await meet_do_or_revoke(data)
+            if data.get('meet_preview'):
+                await meet_quest_location(state, response)
+            else:
+                await state.clear()
+                await meet_do_or_revoke(data)
     else:
         await reply_and_clear_state(message, state, Misc.MSG_ERROR_API)
 
@@ -565,6 +660,8 @@ async def cbq_meet_do_or_revoke(callback: CallbackQuery, state: FSMContext):
         has_bank=profile_from['has_bank'],
         bank='',
         has_tgdesc=profile_from['has_tgdesc'],
+        meet_preview=what == KeyboardType.MEET_DO,
+        meet_location_skipped=False,
         tg_user_sender_id=callback.from_user.id,
         message_id=callback.message.message_id,
     )
@@ -585,7 +682,43 @@ async def cbq_meet_do_or_revoke(callback: CallbackQuery, state: FSMContext):
             await state.update_data(**data)
             await next_proc(state)
             return
-    await meet_do_or_revoke(data)
+    if what == KeyboardType.MEET_DO:
+        await state.update_data(**data)
+        await meet_quest_location(state, profile_from)
+    else:
+        await state.clear()
+        await meet_do_or_revoke(data)
+
+
+@router.callback_query(F.data.regexp(Misc.RE_KEY_SEP % (
+        f'{KeyboardType.MEET_PREVIEW_PUBLISH}|{KeyboardType.MEET_PREVIEW_EDIT}',
+        KeyboardType.SEP,
+    )), StateFilter(FSMmeet.preview))
+async def cbq_meet_preview(callback: CallbackQuery, state: FSMContext):
+    action = Misc.callback_int_part(callback, 0)
+    if action not in (KeyboardType.MEET_PREVIEW_PUBLISH, KeyboardType.MEET_PREVIEW_EDIT):
+        await Misc.answer_callback_notice(callback)
+        return
+    data = await state.get_data()
+    status_sender, profile_sender = await Misc.post_tg_user(callback.from_user)
+    if status_sender != 200 or profile_sender.get('uuid') != data.get('uuid'):
+        await state.clear()
+        await Misc.answer_callback_notice(callback, Misc.MSG_CALLBACK_AUTH)
+        return
+    if action == KeyboardType.MEET_PREVIEW_EDIT:
+        await state.update_data(meet_preview_edit=True)
+        await state.set_state(FSMmeet.ask_gender)
+        await callback.answer()
+        await meet_quest_gender(state)
+        return
+    if not data.get('meet_location_skipped') and not Misc.valid_coordinates(profile_sender.get('latitude'), profile_sender.get('longitude')):
+        await callback.answer()
+        await meet_quest_location(state, profile_sender)
+        return
+    status, _response = await meet_do_or_revoke(data)
+    if status == 200:
+        await state.clear()
+    await callback.answer()
 
 
 @router.callback_query(F.data.regexp(Misc.RE_KEY_SEP % (
@@ -632,9 +765,12 @@ async def cbq_meet_ask_gender(callback: CallbackQuery, state: FSMContext):
     if next_proc:
         await next_proc(state)
     else:
-        await state.clear()
         data.update(gender=gender)
-        await meet_do_or_revoke(data)
+        if data.get('meet_preview'):
+            await meet_quest_location(state, response or response_sender)
+        else:
+            await state.clear()
+            await meet_do_or_revoke(data)
 
 
 async def meet_do_or_revoke(data):
@@ -670,6 +806,8 @@ async def meet_do_or_revoke(data):
                 data['tg_user_sender_id'],
                 text=f'Ошибка ввода данных: {response["message"]}'
             )
+        return status, response
+    return None, None
 
 
 async def send_qr(profile, tg_user):
@@ -677,7 +815,7 @@ async def send_qr(profile, tg_user):
     if meet_id:
         url = Misc.get_start_deeplink(f'm-{meet_id}', https=True)
         link = Misc.get_html_a(url, 'Вход...')
-        caption = f'Приглашение в игру знакомств! Перешлите знакомым без пары! {link}'
+        caption = f'Приглашение в игру знакомств! Перешлите знакомым без половины! {link}'
         bytes_io = await Misc.get_qrcode(profile, url)
         await bot.send_photo(
             chat_id=tg_user.id,
@@ -1627,7 +1765,7 @@ async def cbq_udelete_user_confirmed(callback: CallbackQuery, state: FSMContext)
 @router.callback_query(F.data.regexp(Misc.RE_KEY_SEP % (
         KeyboardType.SEND_MESSAGE,
         KeyboardType.SEP,
-    )), StateFilter(None))
+    )))
 async def cbq_send_message(callback: CallbackQuery, state: FSMContext):
     uuid, card_message_id, card_type = Misc.parse_uid_message_calback(callback)
     if not uuid:
@@ -1644,6 +1782,7 @@ async def cbq_send_message(callback: CallbackQuery, state: FSMContext):
     if status_from != 200:
         await Misc.answer_callback_notice(callback, Misc.MSG_CALLBACK_AUTH)
         return
+    await state.clear()
     await state.set_state(FSMsendMessage.ask)
     await state.update_data(
         uuid_pack=str(uuid4()),
@@ -1758,7 +1897,10 @@ async def process_message_to_send(message: Message, state: FSMContext):
                             f'\n\nдля {Misc.get_deeplink_with_name(profile_to)}' \
                             if user_to_delivered_username != profile_to['username'] \
                             else ''
-                ))
+                ), reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
+                    text='Ответить', callback_data=Misc.CALLBACK_DATA_UUID_TEMPLATE % dict(
+                        keyboard_type=KeyboardType.SEND_MESSAGE, sep=KeyboardType.SEP,
+                        uuid=profile_from['uuid']))]]))
                 success = True
             except (TelegramBadRequest, TelegramForbiddenError):
                 msg_delivered = 'Получатель не смог принять сообщение'

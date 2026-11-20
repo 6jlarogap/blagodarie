@@ -71,16 +71,89 @@
   margin: 4px;
   padding: 8px 12px;
 }
-@media (max-width: 480px) {
+@media (max-width: 600px), (pointer: coarse) {
+  .d-modal,
+  .f-modal,
+  .menu-wrapper {
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+    overflow-x: hidden;
+  }
+  .d-modal-content,
+  .f-modal-content,
+  .m-modal-content,
+  .menu,
+  .leaflet-container .leaflet-popup-content {
+    box-sizing: border-box;
+    max-width: calc(100dvw - env(safe-area-inset-left) - env(safe-area-inset-right) - 16px);
+    max-height: calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 16px);
+    overflow: auto;
+    overflow-wrap: anywhere;
+    font-size: clamp(18px, 4.5vw, 20px);
+  }
+  .d-modal-content,
+  .f-modal-content,
+  .m-modal-content,
   .menu {
     margin: 8px auto;
-    padding: 12px;
-    max-width: calc(100vw - 16px);
+    padding: clamp(12px, 4vw, 20px);
+    font-size: clamp(18px, 4.5vw, 20px);
+  }
+  .menu__title,
+  .leaflet-container .leaflet-popup-content h1,
+  .leaflet-container .leaflet-popup-content h2,
+  .leaflet-container .leaflet-popup-content h3 {
+    font-size: clamp(20px, 5vw, 24px);
   }
   .menu__btn,
-  .menu__btn__trust {
-    min-height: 44px;
-    max-width: 100%;
+  .menu__btn__trust,
+  .f-modal-button,
+  .m-modal-button,
+  .leaflet-container .leaflet-popup-content button,
+  .leaflet-container .leaflet-popup-content input[type="button"],
+  .leaflet-container .leaflet-popup-content tr:first-child > td:nth-child(2) > a {
+    box-sizing: border-box;
+    min-height: 48px;
+    font-size: clamp(18px, 4.5vw, 20px);
     white-space: normal;
+  }
+  .leaflet-container .leaflet-popup-content tr:first-child > td:nth-child(2) > a {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    padding: 8px 12px;
+    border: 1px solid currentColor;
+    border-radius: 4px;
+    background: ButtonFace;
+    text-decoration: none;
+  }
+  .leaflet-container .leaflet-popup-content tr:has(> td > .sympa) > td {
+    display: block;
+    box-sizing: border-box;
+    width: 100%;
+    text-align: center;
+  }
+  .leaflet-container .leaflet-popup-content input[type="button"] {
+    justify-content: center;
+    width: 100%;
+  }
+  .menu__btn,
+  .menu__btn__trust { width: 100% !important; }
+  .d-modal-close,
+  .f-modal-close,
+  .menu__close,
+  .leaflet-container .leaflet-popup a.leaflet-popup-close-button {
+    display: grid;
+    place-items: center;
+    box-sizing: border-box;
+    width: 52px;
+    height: 52px;
+    font-size: clamp(28px, 8vw, 36px);
+    line-height: 1;
+  }
+  .leaflet-container .leaflet-popup-content img {
+    box-sizing: border-box;
+    max-width: 100%;
+    height: auto;
   }
 }

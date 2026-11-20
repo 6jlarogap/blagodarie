@@ -45,6 +45,26 @@ class InlineKeyboardMarkupStub:
         self.inline_keyboard = inline_keyboard
 
 
+class KeyboardButtonStub:
+    def __init__(self, text, request_location=False, **kwargs):
+        self.text = text
+        self.request_location = request_location
+        self.kwargs = kwargs
+
+
+class ReplyKeyboardMarkupStub:
+    def __init__(self, keyboard, resize_keyboard=False, one_time_keyboard=False, **kwargs):
+        self.keyboard = keyboard
+        self.resize_keyboard = resize_keyboard
+        self.one_time_keyboard = one_time_keyboard
+        self.kwargs = kwargs
+
+
+class ReplyKeyboardRemoveStub:
+    def __init__(self, **kwargs):
+        self.kwargs = kwargs
+
+
 class ContentTypeStub:
     TEXT = 'text'
     VOICE = 'voice'
@@ -222,6 +242,9 @@ def install_dependency_stubs(stub_common=True):
     types_mod.ContentType = ContentTypeStub
     types_mod.InlineKeyboardMarkup = InlineKeyboardMarkupStub
     types_mod.InlineKeyboardButton = InlineKeyboardButtonStub
+    types_mod.KeyboardButton = KeyboardButtonStub
+    types_mod.ReplyKeyboardMarkup = ReplyKeyboardMarkupStub
+    types_mod.ReplyKeyboardRemove = ReplyKeyboardRemoveStub
     types_mod.BufferedInputFile = lambda *args, **kwargs: (args, kwargs)
     types_mod.MessageOriginUser = type('MessageOriginUser', (), {})
     types_mod.MessageOriginHiddenUser = type('MessageOriginHiddenUser', (), {})
@@ -345,6 +368,7 @@ def install_dependency_stubs(stub_common=True):
         common = types.ModuleType('common')
 
         class KeyboardTypeStub:
+            SEND_MESSAGE = 26
             RENTAL_CONTACT = 81
             RENTAL_BOOK = 82
             RENTAL_RESERVATION_ACTION = 83
@@ -359,6 +383,7 @@ def install_dependency_stubs(stub_common=True):
             RENTAL_PAYMENT_PROOF_PREFIX = 'rental_payment_proof'
 
         class MiscStub:
+            CALLBACK_DATA_UUID_TEMPLATE = '%(keyboard_type)s%(sep)s%(uuid)s%(sep)s'
             MSG_ERROR_API = 'api error'
             RE_KEY_SEP = r'^%s%s'
 
@@ -429,6 +454,8 @@ def install_dependency_stubs(stub_common=True):
                 }
 
         common.Misc = MiscStub
+        common.Attitude = types.SimpleNamespace(ACQ='a', TRUST='t', MISTRUST='mt')
+        common.OperationType = types.SimpleNamespace(TRUST=3)
         common.KeyboardType = KeyboardTypeStub
         common.Rcache = RcacheStub
         common.TgDesc = TgDescStub

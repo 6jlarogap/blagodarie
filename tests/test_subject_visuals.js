@@ -216,6 +216,16 @@ assert.match(maliciousMarker, /subject-kind-person/);
 assert.doesNotMatch(maliciousMarker, /onclick|alert\(1\)|subject-kind-x/);
 
 const genesisSource = source('frontend/genesis/code.js');
+const meetMapBundle = source('frontend/map_npm/dist/assets/index-CiK9ZceY.js');
+assert.match(meetMapBundle, /let j=5;if\(i&&r\.latitude&&r\.longitude\?\(j=12,Y\.center=dr\.latLng\(r\.latitude,r\.longitude\)\):\(H\.found_coordinates\?j=12:H\.points\.length==0&&\(j=2\),Y\.center=dr\.latLng\(H\.lat_avg\|\|U,H\.lng_avg\|\|G\)\),Y\.zoom=j/);
+assert.match(meetMapBundle, /let ee=null,H=null,viewerMarker=null/);
+assert.match(meetMapBundle, /i&&r\.latitude&&r\.longitude&&\(viewerMarker=dr\.circleMarker\(dr\.latLng\(r\.latitude,r\.longitude\),\{radius:6,interactive:!1\}\)\.addTo\(m\)\),i\|\|dr\.control\.fullscreen/);
+assert.match(meetMapBundle, /viewerMarker\?viewerMarker\.setLatLng\(k\.latlng\):viewerMarker=dr\.circleMarker\(k\.latlng,\{radius:6,interactive:!1\}\)\.addTo\(m\)/);
+assert.match(meetMapBundle, /m\.setView\(k\.latlng,12\),j\?window\.location\.assign\(document\.URL\):await Se\(\)/);
+assert.match(meetMapBundle, /\$\("#id_meet_filters_coords img"\)\.on\("click",\(\)=>\{r&&r\.latitude&&r\.longitude&&m\.setView\(dr\.latLng\(r\.latitude,r\.longitude\),12\)\}\)/);
+assert.doesNotMatch(meetMapBundle, /selfMarkers|zIndexOffset:\w+\.is_self/);
+assert.equal((meetMapBundle.match(/N\.addLayers\(A\(H\.points\.filter\(k=>!k\.is_self\)\)\)/g) || []).length, 2);
+assert.match(meetMapBundle, /i&&r\.latitude&&r\.longitude\|\|H\.found_coordinates\|\|a&&H\.num_all<=1\|\|H\.points\.length<=1\|\|m\.fitBounds\(N\.getBounds\(\)\)/);
 assert.match(genesisSource, /\.attr\("fill", "#16221d"\)[\s\S]*\.attr\("class", \[NODE_TYPES\.USER, NODE_TYPES\.PROFILE\]/);
 const graphLoad = genesisSource.slice(genesisSource.indexOf('d3.json(apiUrl'), genesisSource.indexOf('links.push('));
 assert.doesNotMatch(graphLoad, /urlAsBase64|base64Url|fetch\(/);
@@ -328,7 +338,7 @@ assert.ok(mediaNginx.includes('~^https://(?:d2|d3|map|mgraph)\\.doverabot\\.ru$ 
 assert.match(mediaNginx, /location \/media\/ \{[\s\S]*add_header Access-Control-Allow-Origin \$doverabot_media_origin always;[\s\S]*add_header Vary Origin always;/);
 assert.doesNotMatch(mediaNginx, /Access-Control-Allow-Credentials|Access-Control-Allow-Origin\s+["']?\*/);
 assert.match(rentStyle, /\.subject-legend \{[\s\S]*left: 56px;/);
-const mobileLegendTopMatch = rentStyle.match(/@media \(max-width: 520px\) \{[\s\S]*\.subject-legend \{[\s\S]*top: (\d+)px;/);
+const mobileLegendTopMatch = rentStyle.match(/@media \(max-width: 520px\) \{\s*\.subject-legend \{[^}]*top: (\d+)px;/);
 assert.ok(mobileLegendTopMatch);
 assert.ok(Number(mobileLegendTopMatch[1]) > 66, `mobile legend top must clear the 66px Leaflet control bottom, got ${mobileLegendTopMatch[1]}px`);
 

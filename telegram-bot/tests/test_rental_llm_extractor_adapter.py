@@ -1,6 +1,8 @@
 import io
+import json
 import logging
 import sys
+import types
 import unittest
 from pathlib import Path
 
@@ -8,6 +10,18 @@ from pathlib import Path
 BOT_DIR = Path(__file__).resolve().parents[1]
 if str(BOT_DIR) not in sys.path:
     sys.path.insert(0, str(BOT_DIR))
+
+try:
+    import aiohttp  # noqa: F401
+except ModuleNotFoundError:
+    class Response:
+        def __init__(self, data, status=200):
+            self.status = status
+            self.body = json.dumps(data).encode()
+
+    sys.modules['aiohttp'] = types.SimpleNamespace(
+        web=types.SimpleNamespace(json_response=Response)
+    )
 
 import rental_llm_extractor_adapter as adapter
 

@@ -38,7 +38,7 @@ from users.models import Oauth, CreateUserMixin, IncognitoUser, Profile, TgGroup
     TempToken, UuidMixin, TelegramApiMixin, \
     TgPoll, TgPollAnswer, Offer, OfferAnswer, TgDesc, \
     OfferRefJournal, OfferRefState, ApiDonateUser, \
-    RentalEquipmentType, RentalOffer, RentalOfferContactRequest, \
+    RentalEquipmentType, RentalOffer, RentalOfferContactRequest, ServiceOfferReferrer, \
     RentalOfferMessage, RentalReservationIntent, RentalReservationEvent, \
     RentalReservationPaymentProof, VpnServerRunway, VpnProfile, \
     VpnStatsSnapshot, VpnTrafficPeriod, VpnDonorPreference, \
@@ -1833,7 +1833,7 @@ class ApiProfile(CreateUserMixin, UuidMixin, GenderMixin, FrontendMixin, Telegra
                 )
                 for f in ('middle_name',):
                         setattr(profile, f, '')
-                for f in ('latitude', 'longitude', 'ability', 'comment', 'address', 'dob', 'dod', 'did_meet', 'r_sympa',):
+                for f in ('gender', 'latitude', 'longitude', 'ability', 'comment', 'address', 'dob', 'dod', 'did_meet', 'r_sympa',):
                     setattr(profile, f, None)
                 profile.is_dead = False
                 profile.delete_from_media()
@@ -2299,7 +2299,7 @@ class RentalVisibilityMixin(object):
             owner_id__in=self.rental_mistrust_owner_ids(viewer_user)
         )
 
-    def rental_offer_queryset(self, request, active_only=True, include_private_link=False, data=None):
+    def rental_offer_queryset(self, request, active_only=True, include_private_link=False, data=None, kind='rental'):
         viewer_user = self.get_rental_viewer_user(request, data=data)
         qs = RentalOffer.objects.select_related(
             'owner',
@@ -2309,6 +2309,13 @@ class RentalVisibilityMixin(object):
             'equipment_types',
             'telegram_messages_set',
         )
+        qs = qs.filter(kind=kind)
+        if kind == RentalOffer.KIND_SERVICE:
+            # A public UUID is a link, not proof of ownership of a draft.
+            authenticated_viewer = request.user if request.user.is_authenticated else None
+            if request.GET.get('tg_token') == settings.TELEGRAM_BOT_TOKEN:
+                authenticated_viewer = viewer_user
+            qs = qs.filter(~Q(status=RentalOffer.STATUS_DRAFT) | Q(owner=authenticated_viewer))
         if active_only:
             qs = qs.filter(status=RentalOffer.STATUS_ACTIVE)
         qs = self.filter_rental_visibility(
@@ -2890,6 +2897,7 @@ class ApiUserPoints(RentalVisibilityMixin, FromToCountMixin, FrontendMixin, Tele
             # однако не исключаем, что место и д.р. затёрли
             #
             q_meet = Q(did_meet__isnull=False, gender__isnull=False)
+            q_meet &= ~Q(user=user_auth)
             if not meet_admin:
                 q_meet &= Q(r_sympa__isnull=True)
             in_rectangle = False
@@ -2991,9 +2999,6 @@ class ApiUserPoints(RentalVisibilityMixin, FromToCountMixin, FrontendMixin, Tele
                     '</table>'
                 )
 
-            profile_auth = Profile.objects.select_related('user').get(user=user_auth)
-            user_auth = profile_auth.user
-
             if not meet_admin:
                 if show_hidden:
                     q_meet &= Q(user__pk__in=my_hidden)
@@ -3053,22 +3058,31 @@ class ApiUserPoints(RentalVisibilityMixin, FromToCountMixin, FrontendMixin, Tele
                     user_pks.append(p.user.pk)
                 num_all += 1
 
-            if not meet_admin and profile_auth.latitude and profile_auth.longitude:
-                dict_auth = self.popup_data(
-                    profile_auth,
-                    color=self.SELF_FRAME_COLOR,
-                    frame=5,
-                    thumb_size_icon=40
+            viewer_profile = user_auth.profile
+            if viewer_profile.latitude and viewer_profile.longitude:
+                dict_user = self.popup_data(
+                    viewer_profile,
+                    self.SELF_FRAME_COLOR,
+                    5,
+                    self.THUMB_SIZE_POPUP if meet_admin else 240,
+                    thumb_size_icon=50,
+                )
+                dict_user['full_name'] = html.escape(dict_user['full_name'])
+                dict_user.update(
+                    sympa_button_value='Смотреть',
+                    sympa_color='currentcolor',
+                    hide_checked='',
                 )
                 points.append(dict(
-                    **profile_auth.subject_data,
-                    latitude=profile_auth.latitude,
-                    longitude=profile_auth.longitude,
-                    title=title_template % dict_auth,
-                    popup=popup_meet_simple % dict_auth,
-                    icon=dict_auth['url_photo_icon'],
+                    **viewer_profile.subject_data,
+                    latitude=viewer_profile.latitude,
+                    longitude=viewer_profile.longitude,
+                    title=title_template % dict_user,
+                    popup=popup_meet % dict_user,
+                    icon=dict_user['url_photo_icon'],
                     is_of_found_user=False,
-                    size_icon=dict_auth['thumb_size_icon'],
+                    is_self=True,
+                    size_icon=dict_user['thumb_size_icon'],
                 ))
 
             if meet_admin:
@@ -4240,6 +4254,17 @@ class ApiRentalMixin(RentalVisibilityMixin, UuidMixin):
         if token != settings.TELEGRAM_BOT_TOKEN:
             raise ServiceException('Неверный токен телеграм бота')
 
+    @staticmethod
+    def service_sid(data, required=True):
+        if any(key in data for key in ('offer_uuid', 'service_uuid', 'uuid', 'offer_id', 'rental_offer_id')):
+            raise ServiceException('Офер услуги требует offer_sid. Откройте офер заново.')
+        sid = data.get('offer_sid')
+        if not required and 'offer_sid' not in data:
+            return None
+        if not isinstance(sid, str) or not re.fullmatch(r'[A-Za-z0-9]{10}', sid):
+            raise ServiceException('Некорректный offer_sid. Откройте офер заново.')
+        return sid
+
     def clean_text(self, data, key, default=''):
         value = data.get(key, default)
         if value is None:
@@ -4339,6 +4364,62 @@ class ApiRentalMixin(RentalVisibilityMixin, UuidMixin):
         tgdesc = TgDesc.objects.create(**tgdesc_dict)
         offer.tgdesc.add(tgdesc)
 
+    def service_field_values(self, data, partial=False):
+        allowed = ('title', 'description_text', 'contact_text', 'friend_terms', 'address', 'draft_step')
+        values = {field: self.clean_text(data, field) for field in allowed if field in data}
+        if len(values.get('title', '')) > 255:
+            raise ServiceException('Название длиннее 255 символов')
+        if any(len(value) > 12000 for value in values.values()):
+            raise ServiceException('Текст длиннее 12000 символов')
+        steps = ('title', 'description_text', 'advance_amount', 'media', 'place', 'contact_text', 'friend_terms', 'bank', 'preview')
+        if 'draft_step' in values and values['draft_step'] not in steps:
+            raise ServiceException('Неверный шаг черновика')
+        if 'advance_amount' in data:
+            amount = self.parse_decimal(data['advance_amount'], 'advance_amount')
+            if amount is None or not amount.is_finite() or amount <= 0 or amount >= Decimal('10000000000') or amount != amount.quantize(Decimal('.01')):
+                raise ServiceException('Аванс должен быть положительной суммой с точностью до копейки')
+            values['advance_amount'] = amount
+        if 'status' in data or not partial:
+            value = data.get('status', RentalOffer.STATUS_DRAFT)
+            if value not in dict(RentalOffer.STATUSES):
+                raise ServiceException('Неверный статус офера')
+            values['status'] = value
+        if 'latitude' in data or 'longitude' in data:
+            values['latitude'], values['longitude'] = self.location_values(data)
+        return values
+
+    def save_service_media(self, offer, data):
+        if 'service_media' not in data:
+            return
+        media = data['service_media']
+        if not isinstance(media, list) or len(media) > 10:
+            raise ServiceException('Добавьте не более 10 фото/видео')
+        cleaned = []
+        for item in media:
+            if not isinstance(item, dict) or item.get('file_type') not in ('photo', 'video') or not isinstance(item.get('file_id'), str) or not item['file_id'] or len(item['file_id']) > 255:
+                raise ServiceException('Неверное фото/видео')
+            try:
+                cleaned.append(dict(file_id=item['file_id'], file_type=item['file_type'],
+                                    message_id=int(item['message_id']), chat_id=int(item['chat_id']),
+                                    media_group_id=str(item.get('media_group_id', ''))[:255]))
+            except (KeyError, TypeError, ValueError):
+                raise ServiceException('Неверная идентичность медиа')
+        if len({(m['chat_id'], m['message_id']) for m in cleaned}) != len(cleaned) or len({m['chat_id'] for m in cleaned}) > 1:
+            raise ServiceException('Медиа должны быть из одного чата без повторов')
+        offer.tgdesc.all().delete()
+        for item in cleaned:
+            offer.tgdesc.add(TgDesc.objects.create(**item))
+
+    def validate_service_publication(self, offer):
+        if offer.status == RentalOffer.STATUS_DRAFT:
+            return
+        if not all((offer.title.strip(), offer.description_text.strip(), offer.advance_amount,
+                    (offer.address or '').strip() or
+                    (offer.latitude is not None and offer.longitude is not None), offer.tgdesc.exists())):
+            raise ServiceException('Заполните название, описание, аванс, медиа и место')
+        if not offer.payment_details_text().strip():
+            raise ServiceException('Заполните реквизиты для перевода перед публикацией')
+
     def apply_equipment_tags(self, offer):
         text = ' '.join([
             offer.title or '',
@@ -4407,6 +4488,8 @@ class ApiRentalMixin(RentalVisibilityMixin, UuidMixin):
         return date_from, date_to
 
     def ensure_rental_booking_allowed(self, requester, offer):
+        if offer.kind != RentalOffer.KIND_RENTAL:
+            raise ServiceException('Бронирование услуг пока недоступно')
         if offer.owner == requester:
             raise ServiceException('Нельзя бронировать собственное объявление')
         if offer.owner_id in self.rental_mistrust_owner_ids(requester):
@@ -4708,11 +4791,18 @@ class ApiRentalOffer(ApiRentalMixin, APIView):
                 uuid=request.data.get('user_uuid'),
                 related=('user',),
             )
-            values = self.rental_field_values(request.data)
-            if not values.get('title'):
+            kind = request.data.get('kind', RentalOffer.KIND_RENTAL)
+            if kind not in (RentalOffer.KIND_RENTAL, RentalOffer.KIND_SERVICE):
+                raise ServiceException('Неверный вид офера')
+            service = kind == RentalOffer.KIND_SERVICE
+            if service:
+                self.service_sid(request.data, required=False)
+            values = self.service_field_values(request.data) if service else self.rental_field_values(request.data)
+            values['kind'] = kind
+            if not service and not values.get('title'):
                 values['title'] = values.get('item_text') or \
                     values.get('description_text', '').split('\n')[0][:120]
-            if not values.get('title') and not values.get('description_text'):
+            if not service and not values.get('title') and not values.get('description_text'):
                 raise ServiceException('Не задано описание объявления')
             latitude, longitude = self.location_values(request.data)
             values.update(
@@ -4721,12 +4811,12 @@ class ApiRentalOffer(ApiRentalMixin, APIView):
                 longitude=longitude,
             )
             offer = RentalOffer.objects.create(**values)
-            self.save_tgdesc(
-                offer,
-                request.data.get('tgdesc'),
-                is_first=True,
-            )
-            self.apply_equipment_tags(offer)
+            if service:
+                self.save_service_media(offer, request.data)
+                self.validate_service_publication(offer)
+            else:
+                self.save_tgdesc(offer, request.data.get('tgdesc'), is_first=True)
+                self.apply_equipment_tags(offer)
             data = dict(offer=offer.data_dict(
                 request=request,
                 viewer_user=owner,
@@ -4754,6 +4844,17 @@ class ApiRentalOffer(ApiRentalMixin, APIView):
                     number = min(max(int(request.GET.get('number', 10)), 1), 50)
                 except ValueError:
                     number = 10
+                try:
+                    offset = int(request.GET.get('offset', 0))
+                    if offset < 0:
+                        raise ValueError
+                except (TypeError, ValueError):
+                    raise ServiceException('Неверное смещение страницы')
+                kind = request.GET.get('kind', RentalOffer.KIND_RENTAL)
+                if kind not in (RentalOffer.KIND_RENTAL, RentalOffer.KIND_SERVICE):
+                    raise ServiceException('Неверный вид офера')
+                if kind == RentalOffer.KIND_SERVICE:
+                    self.service_sid(request.GET, required=False)
                 qs = RentalOffer.objects.select_related(
                     'owner',
                     'owner__profile',
@@ -4761,9 +4862,10 @@ class ApiRentalOffer(ApiRentalMixin, APIView):
                     'tgdesc',
                     'equipment_types',
                     'telegram_messages_set',
-                ).filter(owner=owner)
+                ).filter(owner=owner, kind=kind)
                 if status_value:
                     qs = qs.filter(status=status_value)
+                page = list(qs.order_by('-insert_timestamp', '-pk')[offset:offset + number + 1])
                 data = dict(
                     offers=[
                         offer.data_dict(
@@ -4771,9 +4873,11 @@ class ApiRentalOffer(ApiRentalMixin, APIView):
                             viewer_user=owner,
                             include_payment=True,
                         )
-                        for offer in qs[:number]
+                        for offer in page[:number]
                     ]
                 )
+                if 'offset' in request.GET:
+                    data.update(has_next=len(page) > number)
                 return Response(data=data, status=status.HTTP_200_OK)
             except ServiceException as excpt:
                 return Response(
@@ -4781,14 +4885,23 @@ class ApiRentalOffer(ApiRentalMixin, APIView):
                     status=status.HTTP_400_BAD_REQUEST,
                 )
         try:
-            include_private_link = bool(request.GET.get('uuid'))
+            include_private_link = bool(request.GET.get('uuid') or request.GET.get('offer_sid'))
             qs, viewer_user = self.rental_offer_queryset(
                 request,
                 active_only=False,
                 include_private_link=include_private_link,
+                kind=request.GET.get('kind', RentalOffer.KIND_RENTAL),
             )
+            if request.GET.get('kind') == RentalOffer.KIND_SERVICE:
+                self.service_sid(request.GET)
             if request.GET.get('uuid'):
                 qs = qs.filter(uuid=request.GET['uuid'])
+            elif request.GET.get('offer_sid'):
+                if request.GET.get('kind', RentalOffer.KIND_RENTAL) != RentalOffer.KIND_SERVICE:
+                    raise ValueError
+                if not re.fullmatch(r'[A-Za-z0-9]{10}', request.GET['offer_sid']):
+                    raise ValueError
+                qs = qs.filter(offer_sid=request.GET['offer_sid'])
             elif request.GET.get('offer_id'):
                 qs = qs.filter(pk=request.GET['offer_id'])
             else:
@@ -4799,8 +4912,17 @@ class ApiRentalOffer(ApiRentalMixin, APIView):
                 viewer_user=viewer_user,
                 include_payment=bool(request.GET.get('include_payment')),
             ))
+            authenticated_viewer = request.user if request.user.is_authenticated else None
+            if request.GET.get('tg_token') == settings.TELEGRAM_BOT_TOKEN:
+                authenticated_viewer = viewer_user
+            if offer.kind == RentalOffer.KIND_SERVICE and authenticated_viewer and authenticated_viewer != offer.owner:
+                enrollment = ServiceOfferReferrer.objects.filter(
+                    offer=offer, referrer=authenticated_viewer,
+                ).exists()
+                if enrollment:
+                    data['offer']['viewer_referrer_sid'] = authenticated_viewer.username
             status_code = status.HTTP_200_OK
-        except (TypeError, ValueError, ValidationError, RentalOffer.DoesNotExist,):
+        except (TypeError, ValueError, ValidationError, RentalOffer.DoesNotExist, ServiceException):
             data = {}
             status_code = status.HTTP_404_NOT_FOUND
         return Response(data=data, status=status_code)
@@ -4810,18 +4932,26 @@ class ApiRentalOffer(ApiRentalMixin, APIView):
         try:
             self.check_bot_token(request)
             try:
-                offer = RentalOffer.objects.select_related('owner', 'owner__profile').get(
-                    uuid=request.data.get('offer_uuid')
-                )
+                lookup = ({'offer_sid': self.service_sid(request.data), 'kind': RentalOffer.KIND_SERVICE}
+                          if 'offer_sid' in request.data or request.data.get('kind') == RentalOffer.KIND_SERVICE
+                          else {'uuid': request.data.get('offer_uuid')})
+                offer = RentalOffer.objects.select_for_update(of=('self',)).select_related('owner', 'owner__profile').get(**lookup)
             except (TypeError, ValueError, ValidationError, RentalOffer.DoesNotExist,):
                 raise ServiceException('Объявление проката не найдено')
+            if offer.kind == RentalOffer.KIND_SERVICE:
+                self.service_sid(request.data)
             owner, profile = self.check_user_uuid(
                 uuid=request.data.get('user_uuid'),
                 related=('user',),
             )
             if offer.owner != owner:
                 raise PermissionDenied()
-            values = self.rental_field_values(request.data, partial=True)
+            if 'kind' in request.data and request.data['kind'] != offer.kind:
+                raise ServiceException('Вид офера нельзя менять')
+            service = offer.kind == RentalOffer.KIND_SERVICE
+            values = self.service_field_values(request.data, partial=True) if service else self.rental_field_values(request.data, partial=True)
+            if service and offer.status != RentalOffer.STATUS_DRAFT and values.get('status') == RentalOffer.STATUS_DRAFT:
+                raise ServiceException('Опубликованный офер нельзя вернуть в черновики')
             latitude, longitude = self.location_values(request.data)
             if latitude is not None and longitude is not None:
                 values.update(latitude=latitude, longitude=longitude)
@@ -4831,12 +4961,12 @@ class ApiRentalOffer(ApiRentalMixin, APIView):
                 update_fields.append(field)
             if update_fields:
                 offer.save(update_fields=update_fields)
-            self.save_tgdesc(
-                offer,
-                request.data.get('tgdesc'),
-                is_first=bool(request.data.get('is_first')),
-            )
-            if any(field in request.data for field in self.RENTAL_TEXT_FIELDS):
+            if service:
+                self.save_service_media(offer, request.data)
+                self.validate_service_publication(offer)
+            else:
+                self.save_tgdesc(offer, request.data.get('tgdesc'), is_first=bool(request.data.get('is_first')))
+            if not service and any(field in request.data for field in self.RENTAL_TEXT_FIELDS):
                 self.apply_equipment_tags(offer)
             data = dict(offer=offer.data_dict(
                 request=request,
@@ -4859,16 +4989,24 @@ class ApiRentalMediaThumbnail(ApiRentalMixin, APIView):
     CACHE_SECONDS = 24 * 60 * 60
 
     def visible_media(self, request, tgdesc_id):
-        offer_uuid = self.clean_text(request.GET, 'offer_uuid')
-        if not offer_uuid:
+        try:
+            identifier = (self.service_sid(request.GET) if 'offer_sid' in request.GET
+                          else self.clean_text(request.GET, 'offer_uuid'))
+        except ServiceException:
+            raise NotFound()
+        if not identifier:
             raise NotFound()
         qs, viewer_user = self.rental_offer_queryset(
             request,
             active_only=False,
             include_private_link=True,
+            kind=RentalOffer.KIND_SERVICE if request.GET.get('offer_sid') else RentalOffer.KIND_RENTAL,
         )
         try:
-            offer = qs.get(uuid=offer_uuid, tgdesc__pk=tgdesc_id)
+            if request.GET.get('offer_sid'):
+                offer = qs.get(offer_sid=identifier, kind=RentalOffer.KIND_SERVICE, tgdesc__pk=tgdesc_id)
+            else:
+                offer = qs.get(uuid=identifier, kind=RentalOffer.KIND_RENTAL, tgdesc__pk=tgdesc_id)
             media = offer.tgdesc.get(pk=tgdesc_id)
         except (TypeError, ValueError, ValidationError, RentalOffer.DoesNotExist, TgDesc.DoesNotExist,):
             raise NotFound()
@@ -5112,15 +5250,27 @@ class ApiRentalContact(ApiRentalMixin, APIView):
                 uuid=request.data.get('user_uuid'),
                 related=('user',),
             )
+            kind = request.data.get('kind', RentalOffer.KIND_RENTAL)
+            if kind not in (RentalOffer.KIND_RENTAL, RentalOffer.KIND_SERVICE):
+                raise ServiceException('Неверный вид офера')
             qs, viewer_user = self.rental_offer_queryset(
                 request,
                 include_private_link=True,
                 data=dict(user_uuid=profile.uuid),
+                kind=kind,
             )
+            if kind == RentalOffer.KIND_SERVICE:
+                self.service_sid(request.data)
             try:
-                offer = qs.get(uuid=request.data.get('offer_uuid'))
+                if kind == RentalOffer.KIND_SERVICE:
+                    offer = qs.get(offer_sid=request.data.get('offer_sid'))
+                else:
+                    offer = qs.get(uuid=request.data.get('offer_uuid'))
             except (TypeError, ValueError, ValidationError, RentalOffer.DoesNotExist,):
-                raise ServiceException('Объявление проката не найдено')
+                raise ServiceException(
+                    'Офер услуги не найден' if kind == RentalOffer.KIND_SERVICE else
+                    'Объявление проката не найдено'
+                )
             if offer.owner == requester:
                 raise ServiceException('Нельзя отправить запрос самому себе')
             message = self.clean_text(request.data, 'message')
@@ -5138,7 +5288,7 @@ class ApiRentalContact(ApiRentalMixin, APIView):
                 offer=offer.data_dict(
                     request=request,
                     viewer_user=requester,
-                    include_payment=True,
+                    include_payment=kind == RentalOffer.KIND_RENTAL,
                 ),
                 owner=dict(
                     first_name=offer.owner.first_name,
@@ -5606,21 +5756,36 @@ class ApiOffer(ApiOfferMixin, UuidMixin, APIView):
 api_offer = ApiOffer.as_view()
 
 
-class ApiOfferList(APIView):
+class ApiOfferList(ApiRentalMixin, APIView):
 
     def get(self, request):
         """
         Список офферов юзера с uuid = request.GET.get('uuid')
         """
         try:
+            qs = Offer.objects.filter(owner__profile__uuid=request.GET.get('uuid')).select_related('owner', 'owner__profile').distinct()
+            paginated = 'offset' in request.GET
+            if paginated:
+                self.check_bot_token(request)
+                try:
+                    offset = int(request.GET['offset'])
+                    number = int(request.GET.get('number', 5))
+                    if offset < 0 or not 1 <= number <= 50:
+                        raise ValueError
+                except (TypeError, ValueError):
+                    raise ServiceException('Неверная страница')
+                qs = list(qs.order_by('-insert_timestamp', '-pk')[offset:offset + number + 1])
+                has_next = len(qs) > number
+                qs = qs[:number]
             data = [
                 dict(
                     offer=dict(question=offer.question,uuid=offer.uuid, closed_timestamp=offer.closed_timestamp)
-                ) for offer in Offer.objects.filter(
-                    owner__profile__uuid=request.GET.get('uuid'),
-                    ).select_related('owner', 'owner__profile',
-                    ).distinct()
+                ) for offer in qs
             ]
+            if paginated:
+                data = dict(offers=data, has_next=has_next)
+        except ServiceException as excpt:
+            return Response(dict(message=excpt.args[0]), status=status.HTTP_400_BAD_REQUEST)
         except ValidationError:
             data = []
         return Response(data=data, status=status.HTTP_200_OK)

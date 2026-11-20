@@ -19,7 +19,9 @@ test('shared graph renderer always creates visible photo nodes', async () => {
     );
 
     const source = await readFile(new URL('./main.js', import.meta.url), 'utf8');
-    assert.match(source, /ForceGraph3D\(\)[\s\S]*?\.nodeThreeObject\(node => node_draw\(node\)\)/);
+    assert.match(source, /ForceGraph3D\(\{\s*controlType: 'orbit'\s*\}\)[\s\S]*?\.nodeThreeObject\(node => node_draw\(node\)\)/);
+    assert.match(source, /const neutral_node_texture = \(\(\) => \{[\s\S]*new THREE\.CanvasTexture\(canvas\)/);
+    assert.match(source, /context\.arc\(32, 32, 29, 0, Math\.PI \* 2\)/);
     assert.match(source, /sprite\.add\(label\);\s*node\.__labelObj = label;/);
     const showNodeDetail = source.match(/function show_node_detail[\s\S]*?\n    }/)[0];
     assert.doesNotMatch(showNodeDetail, /new SpriteText/);
@@ -29,11 +31,15 @@ test('shared graph renderer always creates visible photo nodes', async () => {
 test('Schema renderer exposes a mobile reset-view control', async () => {
     const html = await readFile(new URL('./index.html', import.meta.url), 'utf8');
     const source = await readFile(new URL('./main.js', import.meta.url), 'utf8');
-    assert.match(html, /<button id="reset-view-button"[^>]*title="Сбросить вид"[^>]*aria-label="Сбросить вид"/);
+    const apiSource = await readFile(new URL('../common/js/funcs.js', import.meta.url), 'utf8');
+    assert.match(html, /<button id="reset-view-button"[^>]*title="Показать всех"[^>]*aria-label="Показать всех"/);
     assert.match(html, /#reset-view-button\s*\{[\s\S]*position: fixed;[\s\S]*top: 12px;[\s\S]*right: 12px;/);
-    assert.match(source, /querySelector\('#reset-view-button'\)[\s\S]*?clear_trust_path_highlight\(\);[\s\S]*?Graph\.zoomToFit\(750, 40\)/);
+    assert.match(source, /querySelector\('#reset-view-button'\)[\s\S]*?reset_graph_view\(\)/);
+    assert.match(source, /function reset_graph_view\(\)[\s\S]*?clear_trust_path_highlight\(\);[\s\S]*?Graph\.zoomToFit\(750, 20\)/);
     assert.match(html, /<button id="show-trust-path-button"[^>]*title="Подсветить все пути доверия"[^>]*aria-label="Подсветить все пути доверия"[^>]*aria-pressed="false"[^>]*hidden>/);
     assert.match(html, /id="show-trust-path-button"[^>]*>↝<\/button>/);
+    assert.match(html, /id="graph-loading"[^>]*role="status"[^>]*aria-live="polite"/);
+    assert.match(html, /#graph-loading\s*\{[\s\S]*background: rgba\(255, 255, 255, 0\.96\);[\s\S]*color: #000;[\s\S]*font: 700 16px\/1\.4 sans-serif;/);
     assert.match(html, /#show-trust-path-button\s*\{[\s\S]*top: 64px;[\s\S]*right: 12px;/);
     assert.match(source, /allTrustPathLinks\(\s*data\.nodes, data\.links, viewer_uuid, data\.root_node && data\.root_node\.uuid/);
     assert.match(source, /linkColor\(link => highlighted_trust_path_links\.has\(link\)/);
@@ -49,11 +55,32 @@ test('Schema renderer exposes a mobile reset-view control', async () => {
     assert.match(source, /trust_path_button\.hidden = !parm_user_trusts \|\| !viewer_loaded \|\| trust_path_links\.length === 0/);
     assert.match(source, /Graph\.controls\(\)\.addEventListener\('change', refresh_viewer_anchor\)/);
     assert.match(source, /linkCurvature\(link => viewer_anchor_active && is_viewer_link\(link\) \? 0 : 0\.25\)/);
-    const refreshAnchor = source.match(/const refresh_viewer_anchor[\s\S]*?\n        };/)[0];
+    assert.match(source, /function fit_graph_viewport\(\)/);
+    assert.match(source, /Graph\.width\(width\)\.height\(height\)/);
+    assert.match(source, /window\.addEventListener\('orientationchange', fit_graph_viewport/);
+    assert.match(source, /viewport\.offsetTop \+ viewport\.height/);
+    assert.match(source, /function refresh_viewer_links\(\)/);
+    assert.match(source, /link\.__lineObj/);
+    assert.match(source, /link\.__arrowObj/);
+    assert.match(source, /line\.scale\.z = distance/);
+    assert.match(source, /arrow\.lookAt\(head\)/);
+    const refreshAnchor = source.match(/refresh_viewer_anchor = \(\) => \{[\s\S]*?\n        };/)[0];
+    assert.match(refreshAnchor, /requestAnimationFrame/);
+    assert.match(refreshAnchor, /viewer_anchor_refresh_frame/);
+    assert.match(refreshAnchor, /refresh_viewer_links\(\)/);
     assert.doesNotMatch(refreshAnchor, /Graph\.refresh/);
+    assert.match(refreshAnchor, /anchor_viewer_node\(viewer_node\.__threeObj, viewer_node\)/);
     assert.doesNotMatch(refreshAnchor, /d3ReheatSimulation/);
-    assert.doesNotMatch(source, /refresh_viewer_link/);
+    assert.match(source, /function refresh_viewer_links\(\)/);
     assert.match(source, /render_lifecycle\.resume\(\)/);
+    assert.match(source, /Graph\.onEngineTick\(\(\) => \{[\s\S]*hide_graph_loading\(\)/);
+    assert.match(source, /onProgress: update_graph_loading/);
+    assert.match(source, /function refresh_node_photo\(node, material, texture\)/);
+    assert.match(source, /new THREE\.TextureLoader\(\)\.load\([\s\S]*refresh_node_photo/);
+    assert.match(source, /new THREE\.SpriteMaterial\(\{[\s\S]*map: photo_texture/);
+    assert.match(apiSource, /content-length/);
+    assert.match(apiSource, /response\.body[\s\S]*getReader\(\)/);
+    assert.match(apiSource, /onProgress/);
 });
 
 test('Schema highlights all loaded directed trust paths', () => {

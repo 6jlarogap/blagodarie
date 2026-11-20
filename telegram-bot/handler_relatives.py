@@ -255,7 +255,7 @@ async def put_papa_mama(message: Message, state: FSMContext):
         return
     user_sid_to = Misc.sid_from_link(message.text)
     if not user_sid_to:
-        if await is_it_command(message, state, excepts=('start',)):
+        if await is_it_command(message, state):
             return
         data = await state.get_data()
         uuid = data.get('uuid')
@@ -662,7 +662,7 @@ async def choose_child_to_clear_link(message: Message, state: FSMContext):
             reply_markup=Misc.reply_markup_cancel_row()
         )
         return
-    if await is_it_command(message, state, excepts=('start',)):
+    if await is_it_command(message, state):
         return
     child_sid = Misc.sid_from_link(message.text)
     if not child_sid:
@@ -780,7 +780,7 @@ async def put_child_by_sid(message: Message, state: FSMContext):
         return
     user_sid_from = Misc.sid_from_link(message.text)
     if not user_sid_from:
-        if await is_it_command(message, state, excepts=('start',)):
+        if await is_it_command(message, state):
             return
         data = await state.get_data()
         if uuid := data.get('uuid'):
@@ -1031,7 +1031,7 @@ async def put_bro_sys_by_sid(message: Message, state: FSMContext):
         return
     sid_bro_sis = Misc.sid_from_link(message.text)
     if not sid_bro_sis:
-        if await is_it_command(message, state, excepts=('start',)):
+        if await is_it_command(message, state):
             return
         await message.reply(
             Misc.MSG_INVALID_LINK + '\nПовторите, пожалуйста' ,

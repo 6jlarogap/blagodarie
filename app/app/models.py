@@ -492,11 +492,14 @@ class GeoPointAddressModel(GeoPointModel):
     def coordinates_to_address(cls, latitude, longitude):
         result = None
         if latitude is not None and longitude is not None:
-            geolocator = Nominatim(user_agent='blagodarie.org.geocoder')
-            reverse = RateLimiter(geolocator.reverse, min_delay_seconds=1)
-            raw = reverse('%s,%s' % (latitude, longitude,))
-            if raw:
-                result = raw.address
+            try:
+                geolocator = Nominatim(user_agent='blagodarie.org.geocoder')
+                reverse = RateLimiter(geolocator.reverse, min_delay_seconds=1)
+                raw = reverse('%s,%s' % (latitude, longitude,))
+                if raw:
+                    result = raw.address
+            except Exception:
+                pass
         return result
 
     def put_geodata(self, latitude, longitude, save=True):
@@ -690,7 +693,7 @@ class PhotoModel(FilesMixin, models.Model):
             photo_url = PhotoModel.tweek_photo_url(photo_url)
             try:
                 req = urllib.request.Request(photo_url)
-                r = urllib.request.urlopen(req, timeout=20)
+                r = urllib.request.urlopen(req, timeout=5)
                 if r.getcode() == 200:
                     content = PhotoModel.get_photo(
                         content=r.read(),
@@ -701,7 +704,7 @@ class PhotoModel(FilesMixin, models.Model):
                     if content:
                         self.photo.save(PhotoModel.DEFAULT_FNAME, content)
                         result = True
-            except urllib.error.URLError:
+            except (urllib.error.URLError, TimeoutError, OSError):
                 pass
         return result
 

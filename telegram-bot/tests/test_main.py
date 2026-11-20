@@ -36,6 +36,7 @@ class MainLifecycleTests(unittest.IsolatedAsyncioTestCase):
         for name in (
             'handler_bot', 'handler_callbacks', 'handler_group', 'handler_offer',
             'handler_rental', 'handler_sympas', 'handler_relatives',
+            'handler_universal_offer', 'handler_service_booking',
         ):
             module = types.ModuleType(name)
             module.router = object()
@@ -48,6 +49,9 @@ class MainLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 self.closed = True
 
         class RuntimeBot:
+            get_my_commands = mock.AsyncMock(return_value=[])
+            set_my_commands = mock.AsyncMock()
+
             async def get_me(self):
                 return types.SimpleNamespace(username='DoveraBot')
 
@@ -74,6 +78,22 @@ class MainLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(bot.delete_webhook_kwargs, {'drop_pending_updates': False})
         self.assertTrue(session.closed)
         self.assertIsNone(main.me.api_session)
+
+
+class CommandMenuTests(unittest.IsolatedAsyncioTestCase):
+    async def test_private_menu_preserves_existing_commands_on_restart(self):
+        install_dependency_stubs()
+        main = import_fresh('main')
+        menus = {'default': [types.SimpleNamespace(command='ya', description='профиль')]}
+        async def get(scope):
+            return menus.get(scope['type'], [])
+        async def set_commands(commands, scope):
+            menus[scope['type']] = [types.SimpleNamespace(**c) if isinstance(c, dict) else c for c in commands]
+        bot = types.SimpleNamespace(get_my_commands=get, set_my_commands=set_commands)
+        for _ in range(2):
+            await main.register_personal_commands(bot)
+        self.assertEqual([c.command for c in menus['all_private_chats']], ['ya', 'myoffers', 'bookings', 'requests', 'offers'])
+        self.assertEqual([c.command for c in menus['default']], ['ya'])
 
 
 class CommonApiSessionTests(unittest.IsolatedAsyncioTestCase):

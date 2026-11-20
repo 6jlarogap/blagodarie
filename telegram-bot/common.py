@@ -2,7 +2,7 @@
 #
 # Константы, функции и т.п., применяемые в handler_*/py
 
-import base64, re, datetime, time, copy, redis
+import base64, re, datetime, time, copy, redis, math
 from urllib.parse import urlencode, quote
 from uuid import UUID
 import qrcode
@@ -23,6 +23,11 @@ from aiogram.fsm.state import StatesGroup, State
 import aiohttp
 import logging
 import settings
+
+try:
+    from cache_burst_version import CACHE_BURST_TOKEN
+except ModuleNotFoundError:
+    CACHE_BURST_TOKEN = 'local'
 
 import me
 dp, bot, bot_data = me.dp, me.bot, me.bot_data
@@ -415,6 +420,14 @@ class KeyboardType(object):
     #
     RENTAL_OFFER_DRAFT = 86
 
+    # Предпросмотр анкеты участника игры знакомств
+    #
+    MEET_PREVIEW_PUBLISH = 87
+    MEET_PREVIEW_EDIT = 88
+    MEET_LOCATION_USE = 89
+    MEET_LOCATION_CHANGE = 90
+    MEET_LOCATION_SKIP = 91
+
     # Разделитель данных в call back data
     #
     SEP = '~'
@@ -447,15 +460,17 @@ class Misc(object):
 
     MSG_NOT_SENDER_NOT_ACTIVE = 'Вы обезличены в системе. По команде /ya можете себя восстановить'
 
+    LOCATION_INPUT_INSTRUCTION = (
+        'Нажмите на скрепку в строке ввода → «Геопозиция» и отправьте точку. Если GPS '
+        'выключен, Telegram предложит указать её на карте вручную. Также можно '
+        'скопировать и прислать из любой карты координаты, например: 55.75, 37.62.'
+    )
+
     MSG_LOCATION = (
-        'Пожалуйста, отправьте мне координаты вида \'74.188586, 95.790195\' '
-        '(широта,долгота - удобно скопировать из приложения карт Яндекса/Гугла) '
-        'или нажмите Отмена. ВНИМАНИЕ! Отправленные координаты будут опубликованы!\n'
-        '\n'
-        'Отправленное местоположение будет использовано для отображение профиля '
-        'на картах участников голосований, опросов и на общей карте участников проекта '
-        '- точное местоположение не требуется - '
-        'можно выбрать ближнюю/дальнюю остановку транспорта, рынок или парк.'
+        'Укажите место профиля.\n\n'
+        + LOCATION_INPUT_INSTRUCTION
+        + '\n\nДля приватности можно выбрать не точное место, а ближайший ориентир.\n\n'
+        'ВНИМАНИЕ! Это место будет опубликовано в профиле и на карте проекта.'
     )
 
     MSG_LOCATION_MANDAT = (
@@ -1014,7 +1029,7 @@ class Misc(object):
     @classmethod
     def make_mini_app_url(cls, redirect_path):
         separator = '&' if '?' in redirect_path else '?'
-        return redirect_path + separator + 'mini_app=1'
+        return redirect_path + separator + 'mini_app=1&v=' + CACHE_BURST_TOKEN
 
     @classmethod
     def make_main_mini_app_url(cls, mode, **params):
@@ -1076,6 +1091,7 @@ class Misc(object):
         if status_sender == 200 and response_sender.get('created'):
             status_photo, response_photo = await cls.update_user_photo(tg_user=tg_user_sender, profile=response_sender)
             if status_photo == 200:
+                response_photo['created'] = response_sender['created']
                 response_sender = response_photo
         return status_sender, response_sender
 
@@ -1396,7 +1412,7 @@ class Misc(object):
             buttons.append([inline_btn_thank])
 
         inline_btn_trusts = cls.make_launch_button(
-            text='Схема доверия',
+            text='Сфера доверия',
             redirect_path=(
                 f'{settings.GRAPH_HOST}/?user_trusts={profile["username"]}'
                 f'&viewer_uuid={profile_sender["uuid"]}'
@@ -2000,6 +2016,18 @@ class Misc(object):
             text = text.replace('$CHAT_LINK', chat_link)
         else:
             text = '@' + bot_data.username
+        if chat.type in (ChatType.GROUP, ChatType.SUPERGROUP):
+            text = (
+                'Мир вашему дому!\n'
+                'Эта группа входит в пространство доверия.\n'
+                'Нажмите на кнопку Доверие - поставьте свою точку на открывшейся карте, '
+                'и поставьте доверия вашим знакомым! Берегите честь смолоду!\n'
+                '@doverabot'
+            )
+            button = InlineKeyboardButton(
+                text='Доверие', url=cls.make_main_mini_app_url('map', chat_id=chat.id),
+            )
+            return text, InlineKeyboardMarkup(inline_keyboard=[[button]])
         inline_btn_map = cls.make_group_launch_button(
             text='Карта',
             mode='map',
@@ -2044,8 +2072,9 @@ class Misc(object):
                 text=text,
                 reply_markup=reply_markup,
             )
-        except:
-            messsage_for_pin = None
+        except (TelegramBadRequest, TelegramForbiddenError, TelegramNetworkError):
+            logging.exception("Failed to send pin message to chat %s", chat.id)
+            return None
         if messsage_for_pin and \
            chat.type in (ChatType.GROUP, ChatType.SUPERGROUP,) :
             payload = {
@@ -2053,11 +2082,14 @@ class Misc(object):
                 'chat_id': chat.id, 'title': chat.title, 'type': chat.type,
                 'pin_message_id' : messsage_for_pin.message_id,
             }
-            await TgGroup.put(
-                old_chat_id=chat.id, chat_id=chat.id, title=chat.title, type_=chat.type,
-                pin_message_id=messsage_for_pin.message_id,
-                username=getattr(chat, 'username', None) or '',
-            )
+            try:
+                await TgGroup.put(
+                    old_chat_id=chat.id, chat_id=chat.id, title=chat.title, type_=chat.type,
+                    pin_message_id=messsage_for_pin.message_id,
+                    username=getattr(chat, 'username', None) or '',
+                )
+            except Exception:
+                logging.exception("Failed to store pin message ID for chat %s", chat.id)
         return messsage_for_pin
 
     @classmethod
@@ -2113,6 +2145,18 @@ class Misc(object):
     @classmethod
     async def answer_callback_notice(cls, callback, text=None):
         await callback.answer(text or cls.MSG_CALLBACK_STALE, show_alert=True)
+
+    @classmethod
+    def valid_coordinates(cls, latitude, longitude):
+        try:
+            latitude, longitude = float(latitude), float(longitude)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        if not math.isfinite(latitude) or not math.isfinite(longitude):
+            return None
+        if not -90 <= latitude <= 90 or not -180 <= longitude <= 180:
+            return None
+        return latitude, longitude
 
     @classmethod
     def check_location_str(cls, message_text):
@@ -2318,7 +2362,7 @@ class Misc(object):
             if not group_member and (operation_done or operation_already):
                 if not buttons:
                     inline_btn_trusts = cls.make_launch_button(
-                        text='Схема доверия',
+                        text='Сфера доверия',
                         redirect_path=f'{settings.GRAPH_HOST}/?user_trusts={profile_to["username"]}',
                     )
                     inline_btn_map = cls.make_launch_button(
@@ -2790,6 +2834,7 @@ class Misc(object):
         tg_user_sender_id,
         profile,
         edit=False,
+        preview=False,
         card_message_id=None,
     ):
         """
@@ -2800,23 +2845,53 @@ class Misc(object):
         """
         count_meet_invited_ = await cls.count_meet_invited(profile['uuid'])
         dob_line = '(%s)\n' % profile['dob'] if profile['dob'] else ''
-        caption = (
-            f'<b>{profile["first_name"]}</b>\n'
-            f'{dob_line}'
-            '\n'
-            'Для возврата к игре выберите в меню бота или напишите команду /meet\n'
-            '\n'
-            'Приглашенных Вами: %(invited)s\n'
-            'Симпатий к Вам: %(sympa_to)s\n'
-            'Симпатий от Вас: %(sympa_from)s\n'
-            '\n'
-            'Выберите одно из действий:\n'
-        ) % count_meet_invited_
+        if preview:
+            caption = (
+                '<b>Предпросмотр анкеты</b>\n'
+                f'<b>{profile["first_name"]}</b>\n'
+                f'{dob_line}'
+                '\n'
+                'Проверьте анкету перед публикацией и участием в игре.\n'
+            )
+        else:
+            caption = (
+                f'<b>{profile["first_name"]}</b>\n'
+                f'{dob_line}'
+                '\n'
+                'Для возврата к игре выберите в меню бота или напишите команду /meet\n'
+                '\n'
+                'Приглашенных Вами: %(invited)s\n'
+                'Симпатий к Вам: %(sympa_to)s\n'
+                'Симпатий от Вас: %(sympa_from)s\n'
+                '\n'
+                'Выберите одно из действий:\n'
+            ) % count_meet_invited_
         reply_markup = None
         buttons = []
         if not card_message_id:
             card_message_id = ''
-        if edit:
+        if preview:
+            inline_btn_publish = InlineKeyboardButton(
+                text='Опубликовать и участвовать',
+                callback_data=cls.CALLBACK_DATA_KEY_TEMPLATE % dict(
+                    keyboard_type=KeyboardType.MEET_PREVIEW_PUBLISH,
+                    sep=KeyboardType.SEP,
+                ),
+            )
+            inline_btn_edit = InlineKeyboardButton(
+                text='Изменить',
+                callback_data=cls.CALLBACK_DATA_KEY_TEMPLATE % dict(
+                    keyboard_type=KeyboardType.MEET_PREVIEW_EDIT,
+                    sep=KeyboardType.SEP,
+                ),
+            )
+            inline_btn_cancel = cls.inline_button_cancel(caption='Отмена')
+            buttons = [
+                [inline_btn_publish],
+                [inline_btn_edit],
+                [inline_btn_cancel],
+            ]
+        elif edit:
             callback_data_template = cls.CALLBACK_DATA_UUID_MSG_TYPE_TEMPLATE
             callback_data_dict = dict(
                 uuid=profile['uuid'],
@@ -2850,6 +2925,11 @@ class Misc(object):
                 text='Описание',
                 callback_data=callback_data_template % callback_data_dict,
             )
+            callback_data_dict.update(keyboard_type=KeyboardType.LOCATION)
+            inline_btn_location = InlineKeyboardButton(
+                text='Место на карте',
+                callback_data=callback_data_template % callback_data_dict,
+            )
             callback_data_dict.update(keyboard_type=KeyboardType.MEET_EDIT_BACK)
             inline_btn_back = InlineKeyboardButton(
                 text='Назад',
@@ -2858,6 +2938,7 @@ class Misc(object):
             buttons = [
                 [inline_btn_iof, inline_btn_photo ],
                 [inline_btn_gender, inline_btn_dates, inline_btn_desc],
+                [inline_btn_location],
                 [inline_btn_back],
             ]
         else:
@@ -2868,11 +2949,11 @@ class Misc(object):
                 sep=KeyboardType.SEP,
             ))
             inline_btn_map = Misc.make_launch_button(
-                text='Карта участников игры',
+                text='Карта знакомств',
                 redirect_path=settings.MEET_HOST,
             )
             inline_btn_mgraph = Misc.make_launch_button(
-                text='Отношения участников',
+                text='Доверие участников',
                 redirect_path=settings.GRAPH_MEET_HOST,
             )
             inline_btn_edit = InlineKeyboardButton(

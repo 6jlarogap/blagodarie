@@ -5,16 +5,21 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Doverabot - прокат снаряжения</title>
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
-        integrity="sha256-p4NxAoJBhIINfQp8N3p9SP+Ch5L6fxy5pDqZ4L2u2oA="
+        integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY="
         crossorigin="">
-  <link rel="stylesheet" href="./style.css">
+  <link rel="stylesheet" href="./style.css?v=__ASSET_VERSION__">
 </head>
 <body>
+  <script>
+    if (/^-?\d{1,20}$/.test(new URLSearchParams(window.location.search).get('chat_id') || '')) {
+      document.body.classList.add('service-mode', 'group-map-mode');
+    }
+  </script>
   <div class="rent-app">
     <header class="topbar">
       <div>
         <div class="eyebrow">Doverabot</div>
-        <h1>Прокат снаряжения</h1>
+        <h1 id="pageTitle">Прокат снаряжения</h1>
       </div>
       <a class="telegram-link" id="botLink" href="https://t.me/DoveraBot" target="_blank" rel="noopener">
         Telegram
@@ -65,8 +70,91 @@
     </form>
 
     <main class="workspace">
-      <section class="map-pane" aria-label="Карта проката">
-        <div id="map"></div>
+      <section class="map-pane" aria-label="Карта проката и предложений">
+        <div class="service-controls" id="serviceControls" hidden>
+          <section class="service-accordion">
+            <button class="button secondary service-accordion-toggle" id="serviceControlsToggle" type="button"
+                    aria-expanded="false" aria-controls="serviceControlsBody">Моё место</button>
+            <div class="service-accordion-body" id="serviceControlsBody">
+              <button class="button primary" id="serviceSetPoint" type="button">Указать точку</button>
+              <button class="button secondary" id="serviceCancelPoint" type="button" hidden>Отменить изменение</button>
+              <button class="button secondary" id="serviceRemovePoint" type="button" hidden>Убрать мою точку</button>
+              <p id="serviceOwnPointInfo" role="status"></p>
+              <p id="servicePointHint" hidden>Двигайте карту под пином, затем нажмите «Сохранить точку».</p>
+              <div class="service-participant-notice" id="serviceParticipantNotice" role="dialog" aria-label="Точки участников" hidden>
+                <p id="serviceParticipantNoticeText">Чтобы увидеть точки участников, укажите удобное место встречи или отправления: двигайте карту под пином и нажмите «Сохранить точку». Точку увидят исполнитель и подтверждённые участники этого предложения.</p>
+                <button class="button secondary" id="serviceNoticeClose" type="button" aria-label="Закрыть" title="Закрыть">×</button>
+              </div>
+            </div>
+          </section>
+          <a id="serviceGraphLink" class="service-graph-link" href="https://d3.doverabot.ru/" hidden>Связи</a>
+          <section class="service-accordion" id="serviceOfferAccordion">
+            <button class="button secondary service-accordion-toggle" id="serviceOfferToggle" type="button"
+                    aria-expanded="false" aria-controls="serviceOfferBody">Место предложения</button>
+            <div class="service-accordion-body" id="serviceOfferBody" hidden>
+              <p id="serviceSelectedInfo" role="status"></p>
+              <a id="serviceAllOffers" href="/offer/?service=on">Все предложения</a>
+            </div>
+          </section>
+          <section class="service-accordion">
+            <button class="button secondary service-accordion-toggle" id="serviceSearchToggle" type="button"
+                    aria-expanded="false" aria-controls="serviceSearch" hidden>Поиск участников</button>
+            <div class="service-accordion-body service-search" id="serviceSearch" hidden>
+              <label for="serviceSearchInput">Поиск среди загруженных</label>
+              <div class="service-search-entry">
+                <input id="serviceSearchInput" type="search" autocomplete="off" placeholder="Поиск среди загруженных">
+                <button class="button secondary" id="serviceSearchClear" type="button" aria-label="Очистить поиск">Очистить</button>
+              </div>
+              <p id="serviceSearchStatus" role="status" aria-live="polite"></p>
+              <div class="service-search-results" id="serviceSearchResults" role="group" aria-label="Результаты поиска"></div>
+            </div>
+          </section>
+        </div>
+        <div class="service-map-area">
+          <button class="map-menu-button" id="mapMenuButton" type="button" aria-label="Открыть меню карты" aria-expanded="false" aria-controls="serviceControls">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+          </button>
+          <nav class="service-map-links" aria-label="Ссылки на карту">
+            <button class="button secondary service-share" id="serviceShareMap" type="button" aria-label="Скопировать ссылку на карту" title="Скопировать ссылку на карту">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 12.5 15.5 5a3 3 0 0 1 4.2 4.2l-9.9 9.9a5 5 0 0 1-7.1-7.1l9.2-9.2"/></svg>
+            </button>
+          </nav>
+          <div class="profile-point-control" id="profilePointControl" hidden>
+            <button class="profile-point-button" id="profilePointButton" type="button" aria-label="Показать мою точку и открыть меню" aria-expanded="false" title="Моя точка">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22s7-7.2 7-13a7 7 0 1 0-14 0c0 5.8 7 13 7 13Z"/><circle cx="12" cy="9" r="2.2"/></svg>
+            </button>
+            <div class="profile-point-menu" id="profilePointMenu" aria-label="Моя точка" hidden>
+              <button class="button secondary" id="groupPeople" type="button" hidden aria-pressed="true">Кто где сейчас</button>
+              <a class="button secondary" id="groupGraphLink" href="#" hidden aria-current="false">Сфера доверия</a>
+              <button class="button secondary" id="groupOffers" type="button" hidden aria-pressed="false">Предложения</button>
+              <button class="button secondary" id="groupEvening" type="button" hidden aria-pressed="false">Куда вечером</button>
+              <button class="button primary" id="eveningEdit" type="button" hidden>Выбрать место на вечер</button>
+              <button class="button secondary" id="eveningSave" type="button" hidden>Сохранить место</button>
+              <button class="button secondary" id="eveningCancel" type="button" hidden>Отменить выбор</button>
+              <button class="button secondary" id="eveningRemove" type="button" hidden>Убрать место на вечер</button>
+              <button class="button secondary" id="groupProfileRetry" type="button" hidden>Повторить загрузку личной точки</button>
+              <button class="button primary" id="profilePointEdit" type="button">Указать мою точку</button>
+              <button class="button secondary" id="profilePointSave" type="button" hidden>Сохранить точку</button>
+              <button class="button secondary" id="profilePointCancel" type="button" hidden>Отменить изменение</button>
+              <p id="profilePointInfo" role="status"></p>
+              <p id="profilePointHint" hidden>Двигайте карту под пином.</p>
+            </div>
+          </div>
+          <div class="service-candidate-pin" id="serviceCandidatePin" aria-hidden="true" hidden>📍</div>
+          <div id="groupSphere" hidden>
+            <button id="groupSphereMenuButton" type="button" aria-expanded="false" aria-controls="groupSphereMenu">Меню</button>
+            <div id="groupSphereMenu" hidden>
+              <button id="groupSphereBack" type="button">Кто где сейчас</button>
+              <button id="groupSphereCurrent" type="button" aria-current="true">Сфера доверия</button>
+              <button id="groupSpherePoint" type="button">Указать мою точку</button>
+              <button id="groupSphereOffers" type="button">Предложения</button>
+              <button id="groupSphereEvening" type="button">Куда вечером</button>
+            </div>
+            <p id="groupSphereStatus" role="status" aria-live="polite">Загрузка сферы…</p>
+            <iframe id="groupSphereFrame" title="Сфера доверия"></iframe>
+          </div>
+          <div id="map"></div>
+        </div>
         <div class="subject-legend" aria-label="Типы владельцев">
           <span><i class="subject-swatch subject-person"></i>Человек</span>
           <span><i class="subject-swatch subject-organization">🏢</i>Организация</span>
@@ -75,7 +163,8 @@
           <span><i class="subject-swatch subject-channel">📣</i>Канал</span>
           <span><i class="subject-swatch subject-unknown"></i>?</span>
         </div>
-        <div class="map-status" id="mapStatus"></div>
+        <div class="map-status" id="mapStatus" role="status" aria-live="polite"></div>
+        <div id="groupLoadProgress" role="status" aria-live="polite" hidden>Загрузка карты: ожидание данных…</div>
       </section>
       <aside class="list-pane is-collapsed" id="listPane" aria-label="Объявления проката">
         <div class="list-header">
@@ -105,7 +194,7 @@
           integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo="
           crossorigin=""></script>
   <script defer src="../common/js/local_settings.js"></script>
-  <script defer src="../common/js/funcs.js"></script>
-  <script defer src="./code.js"></script>
+  <script defer src="../common/js/funcs.js?v=__ASSET_VERSION__"></script>
+  <script defer src="./code.js?v=__ASSET_VERSION__"></script>
 </body>
 </html>

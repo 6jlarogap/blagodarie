@@ -17,6 +17,7 @@
   };
 
   window.get_api_url = function get_api_url() {
+    if (window.location.origin === 'https://2.27.167.172') return window.location.origin;
     return window.DOVERABOT_API_URL || 'https://api.doverabot.ru';
   };
 
@@ -69,6 +70,10 @@
   }
 
   var telegram_web_app_promise = null;
+  function set_telegram_web_app_auth_error(code) {
+    window.telegram_web_app_auth_error = code;
+  }
+
   function telegram_web_app() {
     var params = new URLSearchParams(window.location.search);
     var is_mini_app = params.get('mini_app') === '1';
@@ -98,36 +103,75 @@
     }
     var match = /^([mg])_(-?\d{1,20})$/.exec(startParam);
     if (!match) return false;
-    var target = match[1] === 'm'
-      ? new URL('https://map.doverabot.ru/')
-      : new URL('https://d3.doverabot.ru/');
+    var domainHost = /(^|\.)doverabot\.ru$/i.test(window.location.hostname);
+    var target = new URL(match[1] === 'm'
+      ? (domainHost ? 'https://doverabot.ru/offer/' : '/offer/')
+      : (domainHost ? 'https://doverabot.ru/graph/' : '/graph/'), window.location.origin);
+    if (window.location.origin === target.origin && window.location.pathname === target.pathname &&
+        params.get(match[1] === 'm' ? 'chat_id' : 'tgr') === match[2]) return false;
     target.searchParams.set(match[1] === 'm' ? 'chat_id' : 'tgr', match[2]);
     target.searchParams.set('mini_app', '1');
+    target.hash = window.location.hash;
     window.location.replace(target.toString());
     return true;
   }
 
+  var telegram_auth_stage = 'sdk';
+  var auth_started = Date.now(), auth_request_at = null, auth_response_at = null;
+  var auth_url = '', auth_status = null, auth_result = 'pending';
+  var authdata_token_pending = false;
   async function authenticate_telegram_web_app() {
     var webApp = await telegram_web_app();
-    if (!webApp) return null;
-    if (route_main_mini_app_start_param(webApp)) return null;
+    if (!webApp) {
+      set_telegram_web_app_auth_error('sdk_unavailable');
+      return null;
+    }
+    if (route_main_mini_app_start_param(webApp)) {
+      set_telegram_web_app_auth_error('redirected');
+      return null;
+    }
     if (webApp.ready) webApp.ready();
     if (webApp.expand) webApp.expand();
     if (webApp.disableVerticalSwipes) webApp.disableVerticalSwipes();
-    if (!webApp.initData) return null;
+    if (!webApp.initData) {
+      set_telegram_web_app_auth_error('init_data_missing');
+      return null;
+    }
     try {
-      var response = await fetch(new URL('/api/auth/telegram/', window.get_api_url()).toString(), {
+      var authUrl = window.location.hostname === 'doverabot.ru' || window.location.hostname === 'map.doverabot.ru'
+        ? new URL('/auth/telegram/', window.location.origin)
+        : new URL('/api/auth/telegram/', window.get_api_url());
+      telegram_auth_stage = 'request';
+      auth_url = authUrl.origin + authUrl.pathname;
+      auth_request_at = Date.now();
+      var response = await fetch(authUrl.toString(), {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
-        body: new URLSearchParams({ init_data: webApp.initData }),
+        body: 'init_data=' + encodeURIComponent(webApp.initData),
         credentials: 'omit'
       });
-      if (!response.ok) return null;
+      auth_response_at = Date.now();
+      auth_status = Number(response.status) || null;
+      auth_result = 'response';
+      if (!response.ok) {
+        var status = Number(response.status);
+        set_telegram_web_app_auth_error(
+          status >= 100 && status <= 599 ? 'auth_http_' + status : 'auth_http_error'
+        );
+        return null;
+      }
+      telegram_auth_stage = 'body';
       var data = await response.json();
-      if (!data || typeof data !== 'object' || Array.isArray(data) || !data.auth_token) return null;
+      if (!data || typeof data !== 'object' || Array.isArray(data) || !data.auth_token) {
+        set_telegram_web_app_auth_error('auth_response_invalid');
+        return null;
+      }
       store_auth_data(data);
+      auth_result = 'complete';
       return data;
     } catch (e) {
+      auth_result = auth_response_at === null ? 'transport_error' : 'body_error';
+      set_telegram_web_app_auth_error('auth_network_error');
       return null;
     }
   }
@@ -145,6 +189,7 @@
   async function redeem_authdata_token() {
     var token = new URLSearchParams(window.location.search).get('authdata_token');
     if (!token) return null;
+    authdata_token_pending = true;
 
     var url = new URL('/api/token/authdata/', window.get_api_url());
     url.searchParams.set('token', token);
@@ -162,6 +207,8 @@
       return data;
     } catch (e) {
       return null;
+    } finally {
+      authdata_token_pending = false;
     }
   }
 
@@ -171,13 +218,43 @@
     return authdata_token_promise;
   };
 
+  window.get_telegram_auth_diagnostics = function () {
+    var webApp = window.Telegram && window.Telegram.WebApp;
+    var initLength = webApp && typeof webApp.initData === 'string' ? webApp.initData.length : 0;
+    return [
+      'Этап: ' + window.get_telegram_auth_stage(),
+      'Время: ' + (Date.now() - auth_started) + ' мс',
+      'Запрос начат: ' + (auth_request_at === null ? 'нет' : (auth_request_at - auth_started) + ' мс'),
+      'Ответ получен: ' + (auth_response_at === null ? 'нет' : (auth_response_at - auth_started) + ' мс'),
+      'Адрес: ' + (auth_url || 'ещё не определён'),
+      'Запрос: ' + (auth_request_at !== null && auth_response_at === null && auth_result === 'pending' ? 'ожидает ответ' : auth_result),
+      'HTTP: ' + (auth_status || 'нет'),
+      'Telegram SDK: ' + (webApp ? 'есть' : 'нет'),
+      'initData: ' + (initLength ? 'есть, длина ' + initLength : 'нет'),
+      'Сеть: ' + (window.navigator && typeof window.navigator.onLine === 'boolean' ? (window.navigator.onLine ? 'online' : 'offline') : 'неизвестно'),
+      'Видимость: ' + (/^(visible|hidden|prerender)$/.test(document.visibilityState) ? document.visibilityState : 'неизвестно')
+    ].join('\n');
+  };
+
+  window.get_telegram_auth_stage = function () {
+    return authdata_token_pending ? 'redeem' : telegram_auth_stage;
+  };
+
   window.check_auth = async function check_auth(required) {
     var redeemedAuthData = await window.redeem_authdata_token();
     if (redeemedAuthData) return redeemedAuthData;
 
     var miniAppAuthData = await telegram_web_app_auth_promise;
     if (miniAppAuthData) return miniAppAuthData;
-    if (new URLSearchParams(window.location.search).get('mini_app') === '1') return null;
+    if (new URLSearchParams(window.location.search).get('mini_app') === '1') {
+      var errorCode = window.telegram_web_app_auth_error;
+      var loading = document.getElementById('map-loading');
+      if (loading && errorCode && errorCode !== 'redirected') {
+        loading.textContent = 'Не удалось авторизовать карту в Telegram (' + errorCode + '). Откройте карту повторно из Telegram.';
+        loading.hidden = false;
+      }
+      return null;
+    }
 
     var raw = get_stored_auth_raw();
     if (!raw) {
@@ -196,6 +273,150 @@
     }
   };
 
+  function graph_nodes_scanner(onNodes, onComplete, signal) {
+    var depth = 0, started = false, disabled = false, stringMode = false, escaped = false;
+    var stringRaw = '', stringIsKey = false, topState = 'key', topKey = null;
+    var nodesDepth = 0, nodeRaw = '', batch = [], nodesSeen = 0;
+    async function emit() {
+      if (batch.length) {
+        var rows = batch;
+        batch = [];
+        if (signal && signal.aborted) throw new Error('Request aborted');
+        await onNodes(rows);
+        if (signal && signal.aborted) throw new Error('Request aborted');
+      }
+    }
+    async function finishNode() {
+      if (nodeRaw.trim()) {
+        try { batch.push(JSON.parse(nodeRaw)); } catch (_) { /* Final response parse reports malformed JSON. */ }
+        if (batch.length >= 100) await emit();
+      }
+      nodeRaw = '';
+    }
+    return {
+      feed: async function (text) {
+        if (disabled) return;
+        for (var i = 0; i < text.length; i++) {
+          var ch = text[i];
+          if (nodesDepth && !(depth === nodesDepth && (ch === ',' || ch === ']') && !stringMode)) nodeRaw += ch;
+          if (stringMode) {
+            if (stringIsKey) stringRaw += ch;
+            if (escaped) escaped = false;
+            else if (ch === '\\') escaped = true;
+            else if (ch === '"') {
+              stringMode = false;
+              if (stringIsKey) {
+                topKey = JSON.parse(stringRaw);
+                if (topKey === 'nodes' && ++nodesSeen > 1) throw new Error('Duplicate top-level nodes key');
+                topState = 'colon';
+              } else if (depth === 1 && topState === 'string') topState = 'after';
+            }
+            continue;
+          }
+          if (!started) {
+            if (/\s/.test(ch)) continue;
+            started = true;
+            if (ch !== '{') { disabled = true; return; }
+            depth = 1; topState = 'key'; continue;
+          }
+          if (ch === '"') {
+            stringMode = true;
+            stringIsKey = depth === 1 && topState === 'key';
+            stringRaw = '"';
+            if (depth === 1 && topState === 'value') topState = 'string';
+            continue;
+          }
+          if (depth === 1 && topState === 'scalar' && /[\s,}]/.test(ch)) topState = 'after';
+          if (ch === '{' || ch === '[') {
+            if (depth === 1 && topState === 'value') {
+              if (ch === '[' && topKey === 'nodes') nodesDepth = depth + 1;
+              topState = 'nested';
+            }
+            depth++;
+            continue;
+          }
+          if (nodesDepth && depth === nodesDepth && ch === ',') { await finishNode(); continue; }
+          if (ch === ']' || ch === '}') {
+            if (nodesDepth && depth === nodesDepth && ch === ']') {
+              await finishNode(); nodesDepth = 0; await emit();
+              if (signal && signal.aborted) throw new Error('Request aborted');
+              await onComplete();
+              if (signal && signal.aborted) throw new Error('Request aborted');
+            }
+            depth--;
+            if (depth === 1 && topState === 'nested') topState = 'after';
+            continue;
+          }
+          if (depth === 1) {
+            if (ch === ':' && topState === 'colon') topState = 'value';
+            else if (ch === ',' && topState === 'after') topState = 'key';
+            else if (topState === 'value' && !/\s/.test(ch)) topState = 'scalar';
+          }
+        }
+        await emit();
+      }
+    };
+  }
+
+  async function read_response_text(response, onProgress, onGraphNodes, onGraphNodesComplete, signal) {
+    if (signal && signal.aborted) throw new Error('Request aborted');
+    var rawTotal = response.headers.get('content-length');
+    var total = /^\d+$/.test(rawTotal || '') ? Number(rawTotal) : null;
+    var report = typeof onProgress === 'function' ? onProgress : null;
+    var streamGraph = response.ok && /(?:^|\s|;)application\/json(?:\s|;|$)/i.test(response.headers.get('content-type') || '')
+      && typeof onGraphNodes === 'function';
+    if (!report && !streamGraph) return response.text();
+    if (!response.body || typeof response.body.getReader !== 'function') {
+      var text = await response.text();
+      if (signal && signal.aborted) throw new Error('Request aborted');
+      if (report) report({ received: new TextEncoder().encode(text).byteLength, total: total });
+      if (streamGraph) {
+        var fallbackScanner = graph_nodes_scanner(onGraphNodes, onGraphNodesComplete || function () {}, signal);
+        await fallbackScanner.feed(text);
+        if (signal && signal.aborted) throw new Error('Request aborted');
+      }
+      return text;
+    }
+
+    var reader = response.body.getReader();
+    var chunks = [];
+    var received = 0;
+    var decoder = new TextDecoder();
+    var scanner = streamGraph ? graph_nodes_scanner(onGraphNodes, onGraphNodesComplete || function () {}, signal) : null;
+    var abortReader = function () { reader.cancel().catch(function () {}); };
+    if (signal) signal.addEventListener('abort', abortReader, { once: true });
+    try {
+      if (report) report({ received: 0, total: total });
+      while (true) {
+        var chunk = await reader.read();
+        if (signal && signal.aborted) throw new Error('Request aborted');
+        if (chunk.done) break;
+        chunks.push(chunk.value);
+        received += chunk.value.byteLength;
+        if (report) report({ received: received, total: total });
+        if (scanner) await scanner.feed(decoder.decode(chunk.value, { stream: true }));
+        if (signal && signal.aborted) throw new Error('Request aborted');
+      }
+      if (scanner) {
+        await scanner.feed(decoder.decode());
+      }
+    } catch (e) {
+      await reader.cancel().catch(function () {});
+      throw e;
+    } finally {
+      if (signal) signal.removeEventListener('abort', abortReader);
+      reader.releaseLock();
+    }
+    var bytes = new Uint8Array(received);
+    var offset = 0;
+    chunks.forEach(function (chunk) {
+      bytes.set(chunk, offset);
+      offset += chunk.byteLength;
+    });
+    if (signal && signal.aborted) throw new Error('Request aborted');
+    return new TextDecoder().decode(bytes);
+  }
+
   window.api_request = async function api_request(url, options) {
     options = options || {};
     var requestUrl = url instanceof URL ? url : new URL(String(url), window.location.origin);
@@ -211,6 +432,7 @@
       headers: {},
       credentials: 'omit'
     };
+    if (options.signal) init.signal = options.signal;
 
     if (options.auth_token) {
       init.headers.Authorization = 'Token ' + options.auth_token;
@@ -230,9 +452,13 @@
     try {
       var response = await fetch(requestUrl.toString(), init);
       var contentType = response.headers.get('content-type') || '';
+      var responseText = await read_response_text(
+        response, options.onProgress, options.onGraphNodes, options.onGraphNodesComplete, options.signal
+      );
       var data = contentType.indexOf('application/json') >= 0
-        ? await response.json()
-        : await response.text();
+        ? JSON.parse(responseText)
+        : responseText;
+      if (options.signal && options.signal.aborted) throw new Error('Request aborted');
       return { ok: response.ok, status: response.status, data: data };
     } catch (e) {
       return { ok: false, status: 0, data: { message: e && e.message ? e.message : String(e) } };

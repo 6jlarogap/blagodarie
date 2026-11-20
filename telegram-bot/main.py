@@ -49,6 +49,19 @@ def build_fsm_storage():
         return RedisStorage(redis_client, key_builder=key_builder)
 
 
+async def register_personal_commands(bot):
+    # Only the unlocalized private scope changes; group and localized menus stay intact.
+    scope = {'type': 'all_private_chats'}
+    commands = await bot.get_my_commands(scope=scope)
+    if not commands:
+        commands = await bot.get_my_commands(scope={'type': 'default'})
+    additions = {'myoffers': 'Мои оферы', 'bookings': 'Мои заявки', 'requests': 'Заявки мне',
+                 'offers': 'Карта предложений'}
+    merged = [command for command in commands if command.command not in additions]
+    merged.extend({'command': command, 'description': description} for command, description in additions.items())
+    await bot.set_my_commands(merged, scope=scope)
+
+
 async def main_():
     kwargs_bot = dict(
         token=settings.TOKEN,
@@ -78,6 +91,8 @@ async def main_():
         from handler_group import router as router_group
         from handler_offer import router as router_offer
         from handler_rental import router as router_rental
+        from handler_universal_offer import router as router_universal_offer
+        from handler_service_booking import router as router_service_booking
         from handler_sympas import router as router_sympas
         from handler_relatives import router as router_relatives
 
@@ -96,6 +111,8 @@ async def main_():
             scheduler.start()
 
         dp.include_routers(
+            router_universal_offer,
+            router_service_booking,
             router_bot,
             router_callbacks,
             router_group,
@@ -105,6 +122,7 @@ async def main_():
             router_relatives,
         )
 
+        await register_personal_commands(bot)
         await bot.delete_webhook(drop_pending_updates=False)
         await dp.start_polling(
             bot,

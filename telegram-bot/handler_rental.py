@@ -11,9 +11,12 @@ from uuid import uuid4
 import aiohttp
 from aiogram import Router, F, html
 from aiogram.filters import StateFilter
-from aiogram.types import Message, CallbackQuery, ContentType, InlineKeyboardMarkup, InlineKeyboardButton
+from aiogram.types import (
+    Message, CallbackQuery, ContentType, InlineKeyboardMarkup, InlineKeyboardButton,
+    KeyboardButton, ReplyKeyboardMarkup, ReplyKeyboardRemove,
+)
 from aiogram.enums import ChatType
-from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
+from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramNetworkError
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import StatesGroup, State
 
@@ -50,6 +53,22 @@ class FSMRentalPaymentProof(StatesGroup):
 
 
 class Rental(object):
+
+    OFFER_WIZARD_FIELDS = (
+        'item_text', 'description_text', 'place', 'availability_text',
+        'price_text', 'quantity_total',
+    )
+    OFFER_WIZARD_PROMPTS = (
+        'Что вы сдаёте в аренду?',
+        'Коротко опишите предмет и его состояние. Можно отправить голосовое — я переведу его в текст, который можно исправить.',
+        'Где его можно забрать? Можно написать адрес или ориентир.\n\n'
+        + Misc.LOCATION_INPUT_INSTRUCTION
+        + '\n\nТочная точка будет опубликована; если не хотите указывать её, напишите примерный ориентир.',
+        'Когда предмет доступен? Напишите даты и время одним сообщением. Например: «с 13 по 15 августа, выдача с 09:00 до 20:00», «по выходным, по договорённости» или «всегда».',
+        'Какая цена, залог и условия оплаты?',
+        'Сколько предметов доступно? Напишите число; «пропустить» означает 1.',
+    )
+    OFFER_WIZARD_SKIPPABLE = {'description_text', 'quantity_total'}
 
     PROMPT_OFFER = (
         'Опишите одним сообщением: что сдаёте, где забрать, когда доступно, '
@@ -99,6 +118,9 @@ class Rental(object):
     ACTION_OFFER_DRAFT_CANCEL = 'cancel'
     ACTION_OFFER_DRAFT_MEDIA = 'media'
     ACTION_OFFER_DRAFT_DONE = 'done'
+    ACTION_OFFER_WIZARD_SKIP = 'wizard_skip'
+    ACTION_OFFER_WIZARD_CANCEL = 'wizard_cancel'
+    ACTION_OFFER_VOICE_ACCEPT = 'voice_accept'
     GEOCODE_FLOWS = {'offer', 'search'}
     ACTIONS_OFFER_DRAFT = {
         ACTION_OFFER_DRAFT_CONFIRM,
@@ -106,6 +128,9 @@ class Rental(object):
         ACTION_OFFER_DRAFT_CANCEL,
         ACTION_OFFER_DRAFT_MEDIA,
         ACTION_OFFER_DRAFT_DONE,
+        ACTION_OFFER_WIZARD_SKIP,
+        ACTION_OFFER_WIZARD_CANCEL,
+        ACTION_OFFER_VOICE_ACCEPT,
     }
     OFFER_MEDIA_CONTENT_TYPES = (
         ContentType.PHOTO,
@@ -198,9 +223,142 @@ class Rental(object):
 
     @classmethod
     def offer_prompt(cls):
-        if getattr(settings, 'RENTAL_STT_URL', ''):
-            return cls.PROMPT_OFFER_WITH_VOICE
-        return cls.PROMPT_OFFER
+        return cls.OFFER_WIZARD_PROMPTS[0]
+
+    @classmethod
+    def offer_wizard_markup(cls, step):
+        field = cls.OFFER_WIZARD_FIELDS[step]
+        shortcuts = {
+            'availability_text': ['Всегда', 'По договорённости'],
+            'price_text': ['По договорённости'],
+            'quantity_total': ['1'],
+        }.get(field, [])
+        if field == 'place':
+            keyboard = [[KeyboardButton(text='Отправить текущее место', request_location=True)], [KeyboardButton(text='Отмена')]]
+        elif shortcuts:
+            keyboard = [[KeyboardButton(text=text) for text in shortcuts], [KeyboardButton(text='Отмена')]]
+        else:
+            return Misc.reply_markup_cancel_row()
+        return ReplyKeyboardMarkup(
+            keyboard=keyboard,
+            resize_keyboard=True,
+            one_time_keyboard=True,
+        )
+
+    @classmethod
+    def offer_wizard_description_markup(cls):
+        return InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text='Пропустить', callback_data=cls.offer_draft_callback_data(cls.ACTION_OFFER_WIZARD_SKIP)),
+            InlineKeyboardButton(text='Отмена', callback_data=cls.offer_draft_callback_data(cls.ACTION_OFFER_WIZARD_CANCEL)),
+        ]])
+
+    @classmethod
+    async def prompt_offer_wizard(cls, message, state, step=None, remove_keyboard=False):
+        if step is None:
+            data = await state.get_data()
+            step = int(data.get('rental_offer_step') or 0)
+        prompt = cls.OFFER_WIZARD_PROMPTS[step]
+        if cls.OFFER_WIZARD_FIELDS[step] == 'description_text':
+            return await message.reply(
+                prompt,
+                reply_markup=cls.offer_wizard_description_markup(),
+            )
+        await message.reply(
+            prompt,
+            reply_markup=ReplyKeyboardRemove() if remove_keyboard else cls.offer_wizard_markup(step),
+        )
+
+    @classmethod
+    def wizard_slots(cls, answers):
+        slots = dict(answers or {})
+        place = slots.pop('place', None)
+        if isinstance(place, str) and place:
+            slots['address'] = place
+        if slots.get('item_text'):
+            slots['title'] = slots['item_text']
+        return slots
+
+    @classmethod
+    def wizard_answer(cls, field, text):
+        value = (text or '').strip()
+        if not value:
+            return None
+        if value.lower().replace('ё', 'е') == 'пропустить':
+            if field in cls.OFFER_WIZARD_SKIPPABLE:
+                return '' if field == 'description_text' else 1
+            return None
+        if field == 'item_text':
+            return cls.bounded_text(value, 255)
+        if field == 'description_text':
+            return value
+        if field == 'place':
+            latitude, longitude = Misc.check_location_str(value)
+            if latitude is not None and longitude is not None:
+                return dict(latitude=latitude, longitude=longitude)
+            return value
+        if field == 'availability_text':
+            dates = cls.date_values_from_text(value)
+            return dict(
+                availability_text=value,
+                available_from=dates[0] if dates else '',
+                available_to=dates[1] if len(dates) > 1 else '',
+            )
+        if field == 'price_text':
+            return value
+        if field == 'quantity_total':
+            match = re.fullmatch(r'\s*(\d+)\s*(?:шт\.?|штук|единиц(?:а|ы)?)?\s*', value, flags=re.I)
+            if not match or int(match.group(1)) < 1:
+                return None
+            return int(match.group(1))
+        return value
+
+    @classmethod
+    def offer_wizard_next_slots(cls, answers, field, answer):
+        result = dict(answers or {})
+        if field == 'place' and isinstance(answer, dict):
+            result.update(answer)
+        elif field == 'availability_text' and isinstance(answer, dict):
+            result.update(answer)
+        else:
+            result[field] = answer
+        return result
+
+    @classmethod
+    async def handle_offer_wizard_answer(cls, message, state, text='', answer_override=None):
+        data = await state.get_data()
+        step = int(data.get('rental_offer_step') or 0)
+        field = cls.OFFER_WIZARD_FIELDS[step]
+        answer = answer_override if answer_override is not None else cls.wizard_answer(field, text)
+        if answer is None:
+            await cls.prompt_offer_wizard(message, state, step)
+            return
+        answers = cls.offer_wizard_next_slots(data.get('rental_offer_answers'), field, answer)
+        next_step = step + 1
+        await state.update_data(rental_offer_answers=answers, rental_offer_step=next_step)
+        if next_step < len(cls.OFFER_WIZARD_FIELDS):
+            await cls.prompt_offer_wizard(
+                message,
+                state,
+                next_step,
+                remove_keyboard=field == 'place',
+            )
+            return
+        slots = cls.wizard_slots(answers)
+        missing = cls.offer_missing_fields(slots)
+        heard = '\n'.join(
+            str(answers[field])
+            for field in ('item_text', 'description_text', 'place', 'availability_text', 'price_text')
+            if answers.get(field) not in (None, '')
+        )
+        await cls.reply_offer_draft_preview(
+            message,
+            state,
+            dict(data, rental_slots=slots),
+            heard,
+            slots,
+            missing,
+            remove_keyboard=True,
+        )
 
     @classmethod
     def search_context_prompt(cls):
@@ -560,7 +718,7 @@ class Rental(object):
             params.update(rental_price_max=price_max)
         if map_params.get('trusted_only'):
             params.update(rental_trusted_only='on')
-        return '%s/rent/?%s' % (settings.MAP_HOST.rstrip('/'), urlencode(params))
+        return '%s/offer/?%s' % (settings.MAP_HOST.rstrip('/'), urlencode(params))
 
     @classmethod
     def stt_headers(cls):
@@ -1186,7 +1344,9 @@ class Rental(object):
     def bounded_text(cls, value, limit=900):
         value = str(value or '').strip()
         if limit and len(value) > limit:
-            return value[:limit].rstrip() + '...'
+            if limit <= 3:
+                return value[:limit]
+            return (value[:limit - 3].rstrip() + '...')[:limit]
         return value
 
     @classmethod
@@ -1246,24 +1406,31 @@ class Rental(object):
 
     @classmethod
     def text_offer_draft_preview(cls, heard_text, slots, missing, debug_id=''):
-        heard_text = cls.bounded_text(heard_text, 900)
-        if heard_text:
-            result = 'Я услышал:\n“%s”\n\n' % html.quote(heard_text)
-        else:
-            result = 'Я пока не получил текст описания.\n\n'
-        result += 'Черновик объявления:\n'
+        result = 'Черновик объявления:\n'
         field_lines = cls.offer_draft_field_lines(slots)
         result += '\n'.join(field_lines or ['- пока нет распознанных полей'])
         if missing:
             result += '\n\nНе хватает: %s.' % html.quote('; '.join(cls.offer_missing_labels(missing)))
-            result += '\nМожно прислать исправление голосом/текстом или сохранить как черновик.'
+            result += '\nМожно заполнить объявление заново или отменить его.'
         else:
             result += '\n\nВсе ключевые поля заполнены.'
-            result += '\nМожно сохранить или прислать исправление голосом/текстом.'
+            result += '\nВыберите действие ниже: сохранить, заполнить заново или отменить.'
         result += '\nПосле сохранения я попрошу фото/видео/документы.'
         if debug_id:
             result += '\n\nКод черновика: %s' % html.quote(debug_id)
         return result
+
+    @classmethod
+    def text_offer_voice_preview(cls, text):
+        return 'Распознанное описание:\n“%s”\n\nНажмите «Принять» или пришлите исправленный текст.' % html.quote(cls.bounded_text(text, 900))
+
+    @classmethod
+    def markup_offer_voice_preview(cls):
+        return InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text='Принять', callback_data=cls.offer_draft_callback_data(cls.ACTION_OFFER_VOICE_ACCEPT)),
+            InlineKeyboardButton(text='Пропустить', callback_data=cls.offer_draft_callback_data(cls.ACTION_OFFER_WIZARD_SKIP)),
+            InlineKeyboardButton(text='Отмена', callback_data=cls.offer_draft_callback_data(cls.ACTION_OFFER_WIZARD_CANCEL)),
+        ]])
 
     @classmethod
     def offer_draft_callback_data(cls, action):
@@ -1286,38 +1453,32 @@ class Rental(object):
 
     @classmethod
     def markup_offer_draft(cls, missing=None):
-        missing = missing or []
-        save_text = '✅ Сохранить черновик' if missing else '✅ Всё верно / сохранить'
         return InlineKeyboardMarkup(inline_keyboard=[
             [InlineKeyboardButton(
-                text=save_text,
+                text='Сохранить',
                 callback_data=cls.offer_draft_callback_data(cls.ACTION_OFFER_DRAFT_CONFIRM),
             )],
             [InlineKeyboardButton(
-                text='✏️ Исправить или дополнить',
+                text='Заполнить заново',
                 callback_data=cls.offer_draft_callback_data(cls.ACTION_OFFER_DRAFT_EDIT),
             )],
             [InlineKeyboardButton(
-                text='❌ Отмена',
+                text='Отмена',
                 callback_data=cls.offer_draft_callback_data(cls.ACTION_OFFER_DRAFT_CANCEL),
             )],
         ])
 
     @classmethod
-    def markup_offer_media(cls):
+    def markup_offer_media(cls, attached=False):
         return InlineKeyboardMarkup(inline_keyboard=[
             [InlineKeyboardButton(
-                text='📎 Добавить фото/видео',
-                callback_data=cls.offer_draft_callback_data(cls.ACTION_OFFER_DRAFT_MEDIA),
-            )],
-            [InlineKeyboardButton(
-                text='✅ Готово без медиа',
+                text='✅ Готово' if attached else 'Пропустить медиа',
                 callback_data=cls.offer_draft_callback_data(cls.ACTION_OFFER_DRAFT_DONE),
             )],
         ])
 
     @classmethod
-    def text_offer_media_prompt(cls, offer, missing=None, flow_id=''):
+    def text_offer_media_prompt(cls, offer, missing=None, flow_id='', attached=False):
         status_value = (offer or {}).get('status') or 'active'
         if status_value == 'draft':
             result = 'Объявление сохранено как черновик.'
@@ -1327,14 +1488,15 @@ class Rental(object):
             result += ' Активировать его можно позже через /rent_my.'
         else:
             result = 'Объявление проката сохранено.'
-        result += '\n\nТеперь можно прикрепить фото, видео, документ или аудио: просто отправьте сюда медиа. Когда закончите, нажмите «Готово».'
+        result += '\n\nТеперь можно прикрепить фото, видео, документ или аудио: просто отправьте медиа.'
+        result += ' Когда закончите, нажмите «Готово».' if attached else ' Если медиа не нужно, нажмите «Пропустить медиа».'
         debug_id = cls.offer_debug_id(flow_id)
         if debug_id:
             result += '\n\nКод черновика: %s' % html.quote(debug_id)
         return result
 
     @classmethod
-    async def reply_offer_draft_preview(cls, message, state, data, heard_text, slots, missing, new_slots=None):
+    async def reply_offer_draft_preview(cls, message, state, data, heard_text, slots, missing, new_slots=None, remove_keyboard=False):
         heard_text = cls.append_heard_text(data.get('rental_offer_heard_text'), heard_text)
         source_tgdesc = data.get('rental_offer_source_tgdesc')
         source_chat_id = data.get('rental_offer_source_chat_id') or message.chat.id
@@ -1374,6 +1536,8 @@ class Rental(object):
             missing=missing,
             prompt_type='draft_preview',
         )
+        if remove_keyboard:
+            await message.reply('Ответы записаны.', reply_markup=ReplyKeyboardRemove())
         await message.reply(
             cls.text_offer_draft_preview(heard_text, slots, missing, debug_id=debug_id),
             reply_markup=cls.markup_offer_draft(missing),
@@ -1476,6 +1640,7 @@ class Rental(object):
 
     @classmethod
     async def start_offer_flow(cls, message: Message, state: FSMContext, text=''):
+        await state.clear()
         status_sender, response_sender = await Misc.post_tg_user(message.from_user)
         if status_sender != 200:
             await message.reply(Misc.MSG_ERROR_API)
@@ -1484,52 +1649,13 @@ class Rental(object):
         await state.update_data(
             user_uuid=response_sender['uuid'],
             uuid_pack=str(uuid4()),
+            rental_offer_step=0,
+            rental_offer_answers={},
         )
         if text:
-            await cls.handle_offer_text(
-                message,
-                state,
-                response_sender,
-                await state.get_data(),
-                text,
-            )
+            await cls.handle_offer_wizard_answer(message, state, text)
             return
-        await message.reply(cls.offer_prompt(), reply_markup=Misc.reply_markup_cancel_row())
-
-    @classmethod
-    async def handle_offer_text(cls, message, state, profile_from, data, text):
-        new_slots = await cls.extract_offer_slots(
-            text,
-            message=message,
-            current_slots=data.get('rental_slots') or {},
-        )
-        slots = cls.merge_offer_slots(
-            data.get('rental_slots') or {},
-            new_slots,
-        )
-        for key in ('latitude', 'longitude'):
-            if slots.get(key) is None and data.get(key) is not None:
-                slots[key] = data[key]
-        missing = cls.offer_missing_fields(slots)
-        cls.log_debug(
-            'offer_slots',
-            message,
-            flow_id=data.get('uuid_pack'),
-            debug_id=cls.offer_debug_id(data),
-            text=text,
-            new_slots=new_slots,
-            merged_slots=slots,
-            missing=missing,
-        )
-        await cls.reply_offer_draft_preview(
-            message,
-            state,
-            data,
-            text,
-            slots,
-            missing,
-            new_slots=new_slots,
-        )
+        await cls.prompt_offer_wizard(message, state, 0)
 
     @classmethod
     async def cmd_rent_search(cls, message: Message, state: FSMContext):
@@ -1598,11 +1724,12 @@ class Rental(object):
         return status, response
 
     @classmethod
-    async def list_owner_offers(cls, profile_from, status_filter='all'):
+    async def list_owner_offers(cls, profile_from, status_filter='all', page=0):
         params = dict(
             tg_token=settings.TOKEN,
             owner_uuid=profile_from['uuid'],
-            number=20,
+            number=5,
+            offset=page * 5,
         )
         if status_filter and status_filter != 'all':
             params.update(status=status_filter)
@@ -1747,13 +1874,15 @@ class Rental(object):
         return status, response
 
     @classmethod
-    async def contact(cls, offer_uuid, profile_from, text):
+    async def contact(cls, offer_identity, profile_from, text, kind='rental'):
         payload = dict(
             tg_token=settings.TOKEN,
             user_uuid=profile_from['uuid'],
-            offer_uuid=offer_uuid,
+            **({'offer_sid': offer_identity} if kind == 'service' else {'offer_uuid': offer_identity}),
             message=text,
         )
+        if kind != 'rental':
+            payload['kind'] = kind
         status, response = await Misc.api_request(
             path='/api/rental/contact',
             method='post',
@@ -1787,10 +1916,7 @@ class Rental(object):
         badges = offer.get('trust_badges') or {}
         result += '\nВладелец: %s' % Misc.get_deeplink_with_name(offer['owner'])
         if badges:
-            result += ' (%s доверий, %s знакомств)' % (
-                badges.get('owner_trust_count', 0),
-                badges.get('owner_acq_count', 0),
-            )
+            result += ' (%s доверий)' % badges.get('owner_trust_count', 0)
         if offer.get('payment_details'):
             result += '\n\nРеквизиты/условия оплаты:\n%s' % html.quote(offer['payment_details'])
         result += '\n\n%s' % Misc.get_html_a(cls.get_deeplink(offer['uuid']), 'Ссылка на объявление')
@@ -1858,7 +1984,10 @@ class Rental(object):
             return '', ''
         action, value = parts[1], parts[2]
         if action == cls.ACTION_OWNER_LIST:
-            if value not in cls.OWNER_LIST_STATUSES:
+            status_value, separator, page_value = value.partition(':')
+            if status_value not in cls.OWNER_LIST_STATUSES or (
+                separator and (not page_value.isdigit())
+            ):
                 return '', ''
         elif not value:
             return '', ''
@@ -1940,15 +2069,37 @@ class Rental(object):
         return InlineKeyboardMarkup(inline_keyboard=rows)
 
     @classmethod
-    async def send_owner_offers(cls, message, profile_from, status_filter='all'):
-        status, response = await cls.list_owner_offers(profile_from, status_filter=status_filter)
+    def markup_owner_list(cls, status_filter, page, has_previous, has_next):
+        rows = [[
+            InlineKeyboardButton(text='Все', callback_data=cls.owner_action_callback_data(cls.ACTION_OWNER_LIST, 'all:0')),
+            InlineKeyboardButton(text='Активные', callback_data=cls.owner_action_callback_data(cls.ACTION_OWNER_LIST, 'active:0')),
+            InlineKeyboardButton(text='Пауза', callback_data=cls.owner_action_callback_data(cls.ACTION_OWNER_LIST, 'paused:0')),
+            InlineKeyboardButton(text='Архив', callback_data=cls.owner_action_callback_data(cls.ACTION_OWNER_LIST, 'archived:0')),
+        ]]
+        navigation = []
+        if has_previous:
+            navigation.append(InlineKeyboardButton(text='← Назад', callback_data=cls.owner_action_callback_data(cls.ACTION_OWNER_LIST, '%s:%s' % (status_filter, page - 1))))
+        if has_next:
+            navigation.append(InlineKeyboardButton(text='Вперёд →', callback_data=cls.owner_action_callback_data(cls.ACTION_OWNER_LIST, '%s:%s' % (status_filter, page + 1))))
+        if navigation:
+            rows.append(navigation)
+        return InlineKeyboardMarkup(inline_keyboard=rows)
+
+    @classmethod
+    async def send_owner_offers(cls, message, profile_from, status_filter='all', page=0):
+        status, response = await cls.list_owner_offers(profile_from, status_filter=status_filter, page=page)
         if status != 200:
             await message.reply((response or {}).get('message') or 'Не удалось получить объявления')
             return
         offers = (response or {}).get('offers') or []
         if not offers:
-            await message.reply('У вас пока нет объявлений проката')
+            await message.reply('На этой странице объявлений нет.',
+                reply_markup=cls.markup_owner_list(status_filter, page, page > 0, False))
             return
+        await message.reply(
+            'Ваши объявления (страница %s)' % (page + 1),
+            reply_markup=cls.markup_owner_list(status_filter, page, page > 0, bool(response.get('has_next'))),
+        )
         for offer in offers:
             await message.reply(
                 cls.text_owner_offer(offer),
@@ -2205,6 +2356,36 @@ class Rental(object):
     @classmethod
     async def show_offer(cls, message, profile_from, offer, message_kind='search_result', map_params=None):
         reply_markup = cls.markup_offer(profile_from, offer, map_params=map_params)
+        media = [item for item in (offer.get('media') or []) if item.get('chat_id') and item.get('message_id')]
+        if media:
+            copied = False
+            for item in media:
+                try:
+                    await bot.copy_message(
+                        chat_id=message.chat.id,
+                        from_chat_id=item['chat_id'],
+                        message_id=item['message_id'],
+                    )
+                    copied = True
+                except (TelegramBadRequest, TelegramForbiddenError, TelegramNetworkError):
+                    continue
+            if copied:
+                try:
+                    sent = await message.reply(
+                        cls.text_offer(offer),
+                        reply_markup=reply_markup,
+                    )
+                    await cls.register_message(
+                        offer['uuid'],
+                        message_kind,
+                        sent.chat.id,
+                        sent.message_id,
+                        recipient_uuid=profile_from.get('uuid', '') if profile_from else '',
+                    )
+                    return
+                except (TelegramBadRequest, TelegramForbiddenError, TelegramNetworkError):
+                    await message.reply('Объявление показать не удалось')
+                    return
         canonical_message = cls.canonical_message(offer)
         if canonical_message and reply_markup:
             try:
@@ -2222,7 +2403,7 @@ class Rental(object):
                     recipient_uuid=profile_from.get('uuid', '') if profile_from else '',
                 )
                 return
-            except (TelegramBadRequest, TelegramForbiddenError):
+            except (TelegramBadRequest, TelegramForbiddenError, TelegramNetworkError):
                 pass
         try:
             sent = await message.reply(
@@ -2236,7 +2417,7 @@ class Rental(object):
                 sent.message_id,
                 recipient_uuid=profile_from.get('uuid', '') if profile_from else '',
             )
-        except (TelegramBadRequest, TelegramForbiddenError):
+        except (TelegramBadRequest, TelegramForbiddenError, TelegramNetworkError):
             await message.reply('Объявление показать не удалось')
 
     @classmethod
@@ -2416,10 +2597,14 @@ class Rental(object):
             wait_last = await Misc.redis_wait_last_in_pack(cache_key)
             if wait_last is False:
                 return
-        await state.update_data(rental_offer_uuid=offer_uuid, rental_offer_media_mode=True)
+        await state.update_data(
+            rental_offer_uuid=offer_uuid,
+            rental_offer_media_mode=True,
+            rental_offer_media_attached=True,
+        )
         await message.reply(
             'Медиа прикреплено к объявлению. Можно отправить ещё или нажать «Готово».',
-            reply_markup=cls.markup_offer_media(),
+            reply_markup=cls.markup_offer_media(attached=True),
         )
 
     @classmethod
@@ -2468,6 +2653,7 @@ class Rental(object):
             await state.update_data(
                 rental_offer_uuid=offer['uuid'],
                 rental_offer_media_mode=True,
+                rental_offer_media_attached=False,
                 rental_offer_saved_status=offer.get('status') or pending_offer.get('saved_status') or 'active',
                 pending_rental_offer={},
                 pending_rental_geocode={},
@@ -2478,8 +2664,9 @@ class Rental(object):
                     offer,
                     missing=pending_offer.get('missing') or [],
                     flow_id=pending_offer.get('flow_id') or '',
+                    attached=False,
                 ),
-                reply_markup=cls.markup_offer_media(),
+                reply_markup=cls.markup_offer_media(attached=False),
             )
             return
         await state.clear()
@@ -2787,12 +2974,38 @@ async def process_rental_intro(message: Message, state: FSMContext):
 
 @router.message(F.chat.type.in_((ChatType.PRIVATE,)), StateFilter(FSMRentalOffer.ask))
 async def process_rental_offer(message: Message, state: FSMContext):
+    if (
+        message.content_type == ContentType.TEXT and
+        re.fullmatch(r'/cancel(?:@\w+)?', (message.text or '').strip(), flags=re.I)
+    ):
+        await state.clear()
+        await message.reply('Создание объявления отменено.', reply_markup=ReplyKeyboardRemove())
+        return
     if await is_it_command(message, state):
         return
     data = await state.get_data()
     status_from, profile_from = await Misc.post_tg_user(message.from_user)
     if status_from != 200 or profile_from['uuid'] != data.get('user_uuid'):
         await state.clear()
+        return
+    if message.content_type == ContentType.TEXT and (message.text or '').strip().lower() == 'отмена' and not data.get('rental_offer_media_mode'):
+        await state.clear()
+        await message.reply('Создание объявления отменено.', reply_markup=ReplyKeyboardRemove())
+        return
+    pending_voice = data.get('rental_offer_pending_voice_text')
+    if pending_voice is not None:
+        if message.content_type == ContentType.TEXT and (message.text or '').strip():
+            pending_voice = Rental.bounded_text(message.text.strip(), 900)
+            await state.update_data(rental_offer_pending_voice_text=pending_voice)
+            await message.reply(
+                Rental.text_offer_voice_preview(pending_voice),
+                reply_markup=Rental.markup_offer_voice_preview(),
+            )
+        else:
+            await message.reply(
+                'Пришлите исправленное описание текстом или выберите действие выше.',
+                reply_markup=Rental.markup_offer_voice_preview(),
+            )
         return
     if data.get('rental_offer_media_mode'):
         if message.content_type in Rental.OFFER_MEDIA_CONTENT_TYPES:
@@ -2805,54 +3018,57 @@ async def process_rental_offer(message: Message, state: FSMContext):
             return
         await message.reply(
             'Объявление уже сохранено. Пришлите фото/видео/документ/аудио или нажмите «Готово».',
-            reply_markup=Rental.markup_offer_media(),
+            reply_markup=Rental.markup_offer_media(attached=bool(data.get('rental_offer_media_attached'))),
         )
+        return
+    step = int(data.get('rental_offer_step') or 0)
+    if step >= len(Rental.OFFER_WIZARD_FIELDS):
+        await message.reply('Проверьте черновик кнопками «Сохранить», «Заполнить заново» или «Отмена».')
         return
     if message.content_type == ContentType.LOCATION and message.location:
-        slots = Rental.merge_offer_slots(data.get('rental_slots') or {}, dict(
-            latitude=message.location.latitude,
-            longitude=message.location.longitude,
-        ))
-        missing = Rental.offer_missing_fields(slots)
-        await state.update_data(
-            latitude=message.location.latitude,
-            longitude=message.location.longitude,
-            rental_slots=slots,
-        )
-        await Rental.reply_offer_draft_preview(
+        if Rental.OFFER_WIZARD_FIELDS[step] != 'place':
+            await Rental.prompt_offer_wizard(message, state)
+            return
+        await Rental.handle_offer_wizard_answer(
             message,
             state,
-            data,
-            'Геолокация: %s, %s' % (message.location.latitude, message.location.longitude),
-            slots,
-            missing,
-            new_slots=dict(latitude=message.location.latitude, longitude=message.location.longitude),
+            answer_override=dict(
+                latitude=message.location.latitude,
+                longitude=message.location.longitude,
+            ),
         )
         return
-    text = await Rental.message_or_voice_text(message)
-    if message.content_type == ContentType.VOICE and not text:
-        logging.info(
-            'rental offer voice was not recognized, user_id=%s chat_id=%s message_id=%s',
-            message.from_user.id,
-            message.chat.id,
-            message.message_id,
-        )
-        Rental.log_debug(
-            'offer_voice_unrecognized',
-            message,
-            flow_id=data.get('uuid_pack'),
-            debug_id=Rental.offer_debug_id(data),
-            prompt_type='voice_unrecognized',
-        )
+    if message.content_type == ContentType.VOICE:
+        if Rental.OFFER_WIZARD_FIELDS[step] == 'description_text':
+            transcript = await Rental.voice_transcript(message)
+            if transcript:
+                await state.update_data(rental_offer_pending_voice_text=transcript)
+                await message.reply(
+                    Rental.text_offer_voice_preview(transcript),
+                    reply_markup=Rental.markup_offer_voice_preview(),
+                )
+                return
+            await message.reply(
+                'Голосовое не распознано. Пришлите описание текстом.',
+                reply_markup=Rental.offer_wizard_description_markup(),
+            )
+            return
         await message.reply(
-            'Голосовое не распознано. Пришлите описание текстом или попробуйте другое голосовое.',
+            'Пожалуйста, напишите ответ текстом. Голосовые сообщения принимаются только для описания предмета.',
             reply_markup=Misc.reply_markup_cancel_row(),
         )
         return
-    if not text:
-        await message.reply(Rental.offer_prompt(), reply_markup=Misc.reply_markup_cancel_row())
+    if message.content_type != ContentType.TEXT:
+        await message.reply(
+            'Пожалуйста, напишите ответ текстом.',
+            reply_markup=Misc.reply_markup_cancel_row(),
+        )
         return
-    await Rental.handle_offer_text(message, state, profile_from, data, text)
+    text = Rental.message_text(message)
+    if not text:
+        await Rental.prompt_offer_wizard(message, state)
+        return
+    await Rental.handle_offer_wizard_answer(message, state, text)
 
 
 @router.message(F.chat.type.in_((ChatType.PRIVATE,)), StateFilter(FSMRentalSearch.ask))
@@ -2887,18 +3103,45 @@ async def cbq_rental_offer_draft(callback: CallbackQuery, state: FSMContext):
     ):
         await Rental.answer_callback_notice(callback, Rental.MSG_CALLBACK_AUTH)
         return
+    step = int(data.get('rental_offer_step') or 0)
+    if action == Rental.ACTION_OFFER_WIZARD_CANCEL:
+        if step != 1 or data.get('rental_offer_media_mode'):
+            await Rental.answer_callback_notice(callback, Rental.MSG_CALLBACK_STALE)
+            return
+        await state.clear()
+        await callback.message.reply('Создание объявления отменено.', reply_markup=ReplyKeyboardRemove())
+        await callback.answer('Отменено')
+        return
+    if action in (Rental.ACTION_OFFER_WIZARD_SKIP, Rental.ACTION_OFFER_VOICE_ACCEPT):
+        if step != 1 or data.get('rental_offer_media_mode'):
+            await Rental.answer_callback_notice(callback, Rental.MSG_CALLBACK_STALE)
+            return
+        if action == Rental.ACTION_OFFER_VOICE_ACCEPT and data.get('rental_offer_pending_voice_text') is None:
+            await Rental.answer_callback_notice(callback, Rental.MSG_CALLBACK_STALE)
+            return
+        text = data.get('rental_offer_pending_voice_text') if action == Rental.ACTION_OFFER_VOICE_ACCEPT else 'пропустить'
+        await state.update_data(rental_offer_pending_voice_text=None)
+        await Rental.handle_offer_wizard_answer(callback.message, state, text)
+        await callback.answer('Принято' if action == Rental.ACTION_OFFER_VOICE_ACCEPT else 'Пропущено')
+        return
     if action == Rental.ACTION_OFFER_DRAFT_CANCEL:
         await state.clear()
-        await callback.message.reply('Черновик объявления отменён.')
+        await callback.message.reply('Черновик объявления отменён.', reply_markup=ReplyKeyboardRemove())
         await callback.answer('Отменено')
         return
     if action == Rental.ACTION_OFFER_DRAFT_EDIT:
+        user_uuid = profile_from['uuid']
+        await state.clear()
         await state.set_state(FSMRentalOffer.ask)
-        await state.update_data(rental_offer_draft_status='editing')
-        await callback.message.reply(
-            'Пришлите исправление или дополнение голосом/текстом: например «цена 1500, залог 5000».'
+        await state.update_data(
+            user_uuid=user_uuid,
+            uuid_pack=str(uuid4()),
+            rental_offer_draft_status='editing',
+            rental_offer_step=0,
+            rental_offer_answers={},
         )
-        await callback.answer('Жду исправление')
+        await Rental.prompt_offer_wizard(callback.message, state, 0)
+        await callback.answer('Начинаем заново')
         return
     if action == Rental.ACTION_OFFER_DRAFT_DONE:
         if not data.get('rental_offer_uuid'):
@@ -2913,10 +3156,13 @@ async def cbq_rental_offer_draft(callback: CallbackQuery, state: FSMContext):
             await Rental.answer_callback_notice(callback, 'Сначала сохраните черновик объявления.')
             return
         await state.set_state(FSMRentalOffer.ask)
-        await state.update_data(rental_offer_media_mode=True)
+        await state.update_data(
+            rental_offer_media_mode=True,
+            rental_offer_media_attached=bool(data.get('rental_offer_media_attached')),
+        )
         await callback.message.reply(
             'Пришлите фото, видео, документ или аудио следующим сообщением.',
-            reply_markup=Rental.markup_offer_media(),
+            reply_markup=Rental.markup_offer_media(attached=bool(data.get('rental_offer_media_attached'))),
         )
         await callback.answer('Жду медиа')
         return
@@ -3138,7 +3384,15 @@ async def cbq_rental_owner_action(callback: CallbackQuery, state: FSMContext):
         await Rental.answer_callback_notice(callback, Rental.MSG_CALLBACK_AUTH)
         return
     if action == Rental.ACTION_OWNER_LIST:
-        await Rental.send_owner_offers(callback.message, profile_from, status_filter=value)
+        status_filter, _, page_value = value.partition(':')
+        try:
+            page = max(int(page_value), 0) if page_value else 0
+        except ValueError:
+            page = 0
+        if status_filter not in Rental.OWNER_LIST_STATUSES:
+            await Rental.answer_callback_notice(callback, Rental.MSG_CALLBACK_STALE)
+            return
+        await Rental.send_owner_offers(callback.message, profile_from, status_filter=status_filter, page=page)
         await callback.answer()
         return
     status_value = Rental.OWNER_ACTION_STATUS[action]
@@ -3238,7 +3492,13 @@ async def process_rental_contact(message: Message, state: FSMContext):
     if not text:
         await message.reply('Пришлите текст сообщения владельцу.', reply_markup=Misc.reply_markup_cancel_row())
         return
-    status, response = await Rental.contact(data['offer_uuid'], profile_from, text)
+    kind = data.get('kind', 'rental')
+    identity = data.get('offer_sid') if kind == 'service' else data.get('offer_uuid')
+    if kind == 'service' and not identity:
+        await state.clear()
+        await message.reply('Эта форма устарела. Откройте офер заново.')
+        return
+    status, response = await Rental.contact(identity, profile_from, text, kind=kind)
     if status != 200:
         await message.reply((response or {}).get('message') or 'Не удалось передать сообщение')
         await state.clear()
@@ -3247,17 +3507,22 @@ async def process_rental_contact(message: Message, state: FSMContext):
     offer = response.get('offer') or {}
     delivered = 0
     msg_to_owner = (
-        'Запрос по объявлению проката:\n'
+        '%s\n'
         '%s\n\n'
         'От %s:\n%s'
     ) % (
-        html.quote(offer.get('title') or offer.get('item_text') or 'Прокат'),
+        'Запрос по услуге:' if kind == 'service' else 'Запрос по объявлению проката:',
+        html.quote(offer.get('title') or offer.get('item_text') or ('Услуга' if kind == 'service' else 'Прокат')),
         Misc.get_deeplink_with_name(profile_from),
         html.quote(text),
     )
     for tg_account in owner.get('tg_data') or []:
         try:
-            await bot.send_message(tg_account['tg_uid'], text=msg_to_owner)
+            await bot.send_message(tg_account['tg_uid'], text=msg_to_owner,
+                reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
+                    text='Ответить', callback_data=Misc.CALLBACK_DATA_UUID_TEMPLATE % dict(
+                        keyboard_type=KeyboardType.SEND_MESSAGE, sep=KeyboardType.SEP,
+                        uuid=profile_from['uuid']))]]))
             delivered += 1
         except (TelegramBadRequest, TelegramForbiddenError):
             pass

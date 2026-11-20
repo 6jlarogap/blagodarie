@@ -1252,7 +1252,6 @@ class TelegramApiMixin(object):
         return url
 
     def __make_request(self, url, parms):
-        success = False
         try:
             req = urllib.request.Request(
                 url,
@@ -1260,11 +1259,19 @@ class TelegramApiMixin(object):
                 headers={"Content-Type":"application/json"},
                 method='POST',
             )
-            self.__urlopen(req)
-            success = True
-        except (urllib.error.URLError, TimeoutError, OSError):
-            pass
-        return success
+            with self.__urlopen(req) as response:
+                payload = json.loads(response.read().decode('utf-8'))
+            if not isinstance(payload, dict) or payload.get('ok') is not True:
+                return False
+            result = payload.get('result')
+            if url.endswith('/sendMediaGroup'):
+                return isinstance(result, list) and bool(result) and all(
+                    isinstance(item, dict) and type(item.get('message_id')) is int and item['message_id'] > 0
+                    for item in result
+                )
+            return isinstance(result, dict) and type(result.get('message_id')) is int and result['message_id'] > 0
+        except (urllib.error.URLError, TimeoutError, OSError, ValueError, TypeError, AttributeError):
+            return False
 
 
     def send_to_telegram(self, message, user=None, telegram_uid=None, options={}):
@@ -1687,6 +1694,15 @@ class RentalOffer(BaseModelInsertUpdateTimestamp, GeoPointAddressModel):
     Это не опрос и не использует ответы OfferAnswer.
     """
 
+    KIND_RENTAL = 'rental'
+    KIND_SERVICE = 'service'
+    kind = models.CharField(max_length=10, default=KIND_RENTAL, db_index=True,
+                            choices=((KIND_RENTAL, 'Rental'), (KIND_SERVICE, 'Service')))
+    advance_amount = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
+    friend_terms = models.TextField(blank=True, default='')
+    contact_text = models.TextField(blank=True, default='')
+    draft_step = models.CharField(max_length=24, blank=True, default='title')
+
     STATUS_DRAFT = 'draft'
     STATUS_ACTIVE = 'active'
     STATUS_PAUSED = 'paused'
@@ -1716,6 +1732,7 @@ class RentalOffer(BaseModelInsertUpdateTimestamp, GeoPointAddressModel):
         related_name='rental_offers',
     )
     uuid = models.UUIDField(default=uuid4, editable=False, db_index=True)
+    offer_sid = models.CharField(max_length=10, null=True, blank=True, unique=True, editable=False)
     status = models.CharField(
         _("Статус"),
         max_length=16,
@@ -1761,6 +1778,32 @@ class RentalOffer(BaseModelInsertUpdateTimestamp, GeoPointAddressModel):
 
     class Meta:
         ordering = ('-insert_timestamp', '-pk')
+        constraints = [models.CheckConstraint(
+            condition=Q(advance_amount__isnull=True) | Q(advance_amount__gt=0),
+            name='rental_offer_positive_advance',
+        )]
+
+    def save(self, *args, **kwargs):
+        if self.pk:
+            current_sid = type(self).objects.filter(pk=self.pk).values_list('offer_sid', flat=True).first()
+            if current_sid:
+                self.offer_sid = current_sid
+        if self.kind == self.KIND_SERVICE and not self.offer_sid:
+            alphabet = string.ascii_letters + string.digits
+            for _ in range(10):
+                self.offer_sid = ''.join(random.choices(alphabet, k=10))
+                try:
+                    update_fields = kwargs.get('update_fields')
+                    if update_fields is not None and 'offer_sid' not in update_fields:
+                        kwargs['update_fields'] = tuple(update_fields) + ('offer_sid',)
+                    with transaction.atomic():
+                        return super().save(*args, **kwargs)
+                except IntegrityError:
+                    if type(self).objects.filter(offer_sid=self.offer_sid).exists():
+                        continue
+                    raise
+            raise IntegrityError('Could not generate a unique service offer SID')
+        return super().save(*args, **kwargs)
 
     def __str__(self):
         return self.title or self.item_text or str(self.uuid)
@@ -1782,7 +1825,7 @@ class RentalOffer(BaseModelInsertUpdateTimestamp, GeoPointAddressModel):
         return message.data_dict() if message else None
 
     def payment_details_text(self):
-        if self.price_text:
+        if self.kind == self.KIND_RENTAL and self.price_text:
             return self.price_text
         Key = get_model('contact', 'Key')
         KeyType = get_model('contact', 'KeyType')
@@ -1821,7 +1864,8 @@ class RentalOffer(BaseModelInsertUpdateTimestamp, GeoPointAddressModel):
         return result
 
     def rental_media(self, request=None, viewer_user=None):
-        viewer_params = dict(offer_uuid=str(self.uuid))
+        viewer_params = {('offer_sid' if self.kind == self.KIND_SERVICE else 'offer_uuid'):
+                         self.offer_sid if self.kind == self.KIND_SERVICE else str(self.uuid)}
         if viewer_user and viewer_user.is_authenticated:
             viewer_params['user_uuid'] = str(viewer_user.profile.uuid)
 
@@ -1851,8 +1895,12 @@ class RentalOffer(BaseModelInsertUpdateTimestamp, GeoPointAddressModel):
 
     def data_dict(self, request=None, viewer_user=None, include_payment=False):
         result = dict(
-            uuid=self.uuid,
-            rental_offer_id=self.pk,
+            kind=self.kind,
+            advance_amount=str(self.advance_amount) if self.advance_amount is not None else '',
+            friend_terms=self.friend_terms,
+            contact_text=self.contact_text,
+            draft_step=self.draft_step,
+            offer_sid=self.offer_sid,
             status=self.status,
             title=self.title,
             item_text=self.item_text,
@@ -1887,7 +1935,10 @@ class RentalOffer(BaseModelInsertUpdateTimestamp, GeoPointAddressModel):
             media=self.rental_media(request=request, viewer_user=viewer_user),
             trust_badges=self.trust_badges(viewer_user=viewer_user),
         )
-        if include_payment:
+        if self.kind != self.KIND_SERVICE:
+            result['uuid'] = self.uuid
+            result['rental_offer_id'] = self.pk
+        if include_payment and self.kind == self.KIND_RENTAL:
             result.update(payment_details=self.payment_details_text())
         return result
 
@@ -1946,6 +1997,48 @@ class RentalOfferMessage(BaseModelInsertTimestamp):
             recipient_uuid=self.recipient.profile.uuid if self.recipient_id else '',
             insert_timestamp=self.insert_timestamp,
         )
+
+
+class ServiceBooking(BaseModelInsertUpdateTimestamp):
+    offer = models.ForeignKey(RentalOffer, on_delete=models.CASCADE, related_name='service_bookings')
+    requester = models.ForeignKey('auth.User', on_delete=models.CASCADE)
+    recipient = models.ForeignKey('auth.User', on_delete=models.PROTECT, null=True, related_name='service_booking_recipients')
+    amount_suggested = models.DecimalField(max_digits=12, decimal_places=2)
+    recipient_payment_info_snapshot = models.TextField()
+    status = models.CharField(max_length=32, default='awaiting_payment', db_index=True)
+    meeting_latitude = models.FloatField(null=True, blank=True)
+    meeting_longitude = models.FloatField(null=True, blank=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(
+            fields=('offer', 'requester'),
+            condition=models.Q(status__in=('awaiting_approval', 'awaiting_payment', 'payment_proof_submitted', 'confirmed')),
+            name='one_active_service_booking')]
+
+
+class ServiceOfferReferrer(BaseModelInsertUpdateTimestamp):
+    offer = models.ForeignKey(RentalOffer, on_delete=models.CASCADE, related_name='service_referrers')
+    referrer = models.ForeignKey('auth.User', on_delete=models.PROTECT, related_name='service_offer_referrals')
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=('offer', 'referrer'), name='service_offer_referrer_pair')]
+
+
+class ServiceBookingCounter(models.Model):
+    owner = models.OneToOneField('auth.User', on_delete=models.CASCADE, primary_key=True)
+    confirmed_count = models.PositiveBigIntegerField(default=0)
+
+
+class ServiceBookingEvent(BaseModelInsertTimestamp):
+    booking = models.ForeignKey(ServiceBooking, on_delete=models.CASCADE, related_name='events')
+    actor = models.ForeignKey('auth.User', on_delete=models.SET_NULL, null=True)
+    kind = models.CharField(max_length=24)
+    event_key = models.CharField(max_length=80)
+    media = models.ForeignKey('users.TgDesc', on_delete=models.PROTECT, null=True)
+    payload = models.JSONField(default=dict)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=('booking', 'event_key'), name='service_booking_event_key')]
 
 
 class RentalReservationIntent(BaseModelInsertUpdateTimestamp):
@@ -2894,3 +2987,16 @@ class ApiDonateUser(object):
                 is_author=is_author,
             )
         return result
+
+
+class EveningPoint(models.Model):
+    group = models.ForeignKey(TgGroup, on_delete=models.CASCADE)
+    user = models.ForeignKey(User, on_delete=models.CASCADE)
+    latitude = models.FloatField()
+    longitude = models.FloatField()
+    timezone = models.CharField(max_length=64)
+    expires_at = models.DateTimeField()
+    label = models.CharField(max_length=160, blank=True, default='')
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=('group', 'user'), name='users_eveningpoint_group_user')]

@@ -5,6 +5,7 @@ from unittest import mock
 
 from bot_test_harness import (
     FakeCallback,
+    FakeBot,
     import_fresh,
     install_dependency_stubs,
 )
@@ -37,7 +38,7 @@ class CommonRuntimeDeeplinkTests(unittest.TestCase):
         self.assertNotIn('login_url', mini.kwargs)
         self.assertEqual(
             mini.kwargs['web_app']['url'],
-            'https://graph.example/?user_trusts=alice&mini_app=1',
+            'https://graph.example/?user_trusts=alice&mini_app=1&v=%s' % self.common.CACHE_BURST_TOKEN,
         )
         fallback = self.common.Misc.make_launch_button(
             'Схема', 'https://graph.example/?user_trusts=alice', use_mini_app=False,
@@ -48,7 +49,7 @@ class CommonRuntimeDeeplinkTests(unittest.TestCase):
 
     def test_schema_rod_map_launchers_are_mini_app_first(self):
         for label, path in (
-            ('Схема доверия', 'https://graph.example/?user_trusts=alice'),
+            ('Сфера доверия', 'https://graph.example/?user_trusts=alice'),
             ('Род', 'https://graph.example/?user_genesis_tree=alice'),
             ('Карта', 'https://map.example/?uuid_trustees=alice'),
         ):
@@ -56,6 +57,22 @@ class CommonRuntimeDeeplinkTests(unittest.TestCase):
                 button = self.common.Misc.make_launch_button(label, path)
                 self.assertIn('web_app', button.kwargs)
                 self.assertNotIn('login_url', button.kwargs)
+
+    def test_profile_location_prompt_uses_inline_cancel_without_reply_keyboard(self):
+        bot = FakeBot()
+        self.common.bot = bot
+        state = types.SimpleNamespace(
+            set_state=mock.AsyncMock(),
+            update_data=mock.AsyncMock(),
+        )
+        message = types.SimpleNamespace(chat=types.SimpleNamespace(id=7))
+
+        asyncio.run(self.common.Misc.prompt_location(message, state))
+
+        self.assertEqual(bot.sent_messages[0][1], self.common.Misc.MSG_LOCATION)
+        self.assertEqual(type(bot.sent_messages[0][2]).__name__, 'InlineKeyboardMarkupStub')
+        self.assertFalse(hasattr(bot.sent_messages[0][2], 'keyboard'))
+        self.assertEqual(bot.sent_messages[0][2].inline_keyboard[0][0].text, 'Отмена')
 
     def test_main_mini_app_group_routes_are_whitelisted_and_compact(self):
         self.assertEqual(
@@ -70,14 +87,148 @@ class CommonRuntimeDeeplinkTests(unittest.TestCase):
         self.assertIsNone(self.common.Misc.make_main_mini_app_url('map', chat_id='https://evil.example'))
         self.assertIsNone(self.common.Misc.make_main_mini_app_url('map', chat_id=-100123, redirect='x'))
 
-    def test_group_pin_buttons_use_main_mini_app_and_keep_fallback(self):
-        chat = types.SimpleNamespace(id=-100123, title='Тест', username='test_group')
-        with mock.patch.object(self.common.Misc, 'chat_pin_message_text', mock.AsyncMock(return_value='pin')):
-            text, markup = asyncio.run(self.common.Misc.make_pin_group_message(chat))
-        self.assertEqual(text, 'pin')
-        buttons = markup.inline_keyboard[0]
-        self.assertEqual(buttons[0].url, 'https://t.me/DoveraBot?startapp=m_-100123')
-        self.assertEqual(buttons[1].url, 'https://t.me/DoveraBot?startapp=g_-100123')
+    def test_group_and_channel_pin_buttons(self):
+        for chat_type in ('group', 'supergroup', 'channel'):
+            chat = types.SimpleNamespace(id=-100123, title='Тест', username='test_group', type=chat_type)
+            with mock.patch.object(self.common.Misc, 'chat_pin_message_text', mock.AsyncMock(return_value='pin')):
+                text, markup = asyncio.run(self.common.Misc.make_pin_group_message(chat))
+            buttons = markup.inline_keyboard[0]
+            if chat_type == 'channel':
+                self.assertEqual(text, 'pin')
+                self.assertEqual([b.text for b in buttons], ['Карта', 'Схема'])
+                self.assertEqual(buttons[1].url, 'https://t.me/DoveraBot?startapp=g_-100123')
+            else:
+                self.assertEqual(text, 'Мир вашему дому!\nЭта группа входит в пространство доверия.\nНажмите на кнопку Доверие - поставьте свою точку на открывшейся карте, и поставьте доверия вашим знакомым! Берегите честь смолоду!\n@doverabot')
+                self.assertEqual([b.text for b in buttons], ['Доверие'])
+            self.assertEqual(buttons[0].url, 'https://t.me/DoveraBot?startapp=m_-100123')
+
+    def test_sent_message_survives_storage_failure_and_send_failure_is_logged(self):
+        chat = types.SimpleNamespace(id=-100123, title='Тест', username='', type='group')
+        sent = types.SimpleNamespace(message_id=42)
+        with mock.patch.object(self.common.Misc, 'make_pin_group_message', mock.AsyncMock(return_value=('pin', None))), \
+             mock.patch.object(self.common, 'bot', types.SimpleNamespace(send_message=mock.AsyncMock(return_value=sent))), \
+             mock.patch.object(self.common.TgGroup, 'put', mock.AsyncMock(side_effect=RuntimeError('store failed'))), \
+             self.assertLogs(level='ERROR') as logs:
+            self.assertIs(asyncio.run(self.common.Misc.send_pin_group_message(chat)), sent)
+        self.assertIn('store failed', logs.output[0])
+        with mock.patch.object(self.common.Misc, 'make_pin_group_message', mock.AsyncMock(return_value=('pin', None))), \
+             mock.patch.object(self.common, 'bot', types.SimpleNamespace(send_message=mock.AsyncMock(side_effect=self.common.TelegramNetworkError('send failed')))), \
+             self.assertLogs(level='ERROR') as logs:
+            self.assertIsNone(asyncio.run(self.common.Misc.send_pin_group_message(chat)))
+        self.assertIn('send failed', logs.output[0])
+
+    def test_post_tg_user_keeps_created_after_successful_photo_update(self):
+        user = types.SimpleNamespace(
+            id=1001, last_name='', first_name='Requester', username='requester', is_bot=False,
+        )
+        with mock.patch.object(
+            self.common.Misc,
+            'api_request',
+            mock.AsyncMock(return_value=(200, {'uuid': 'user-uuid', 'created': True})),
+        ), mock.patch.object(
+            self.common.Misc,
+            'update_user_photo',
+            mock.AsyncMock(return_value=(200, {'uuid': 'user-uuid'})),
+        ):
+            status, profile = asyncio.run(self.common.Misc.post_tg_user(user))
+
+        self.assertEqual(status, 200)
+        self.assertTrue(profile['created'])
+
+
+class MeetPreviewMarkupTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        install_dependency_stubs(stub_common=False)
+        self.common = import_fresh('common')
+        self.common.bot = FakeBot()
+
+    async def test_meet_preview_has_exactly_publish_edit_and_cancel_actions(self):
+        profile = {
+            'uuid': 'profile-uuid',
+            'first_name': 'Person',
+            'dob': '2000-01-01',
+            'photo': 'photo-url',
+        }
+        with mock.patch.object(
+            self.common.Misc,
+            'count_meet_invited',
+            mock.AsyncMock(return_value={'invited': 0, 'sympa_to': 0, 'sympa_from': 0}),
+        ), mock.patch.object(
+            self.common.Misc,
+            'get_photo_buffered',
+            mock.AsyncMock(return_value='photo'),
+        ):
+            await self.common.Misc.show_edit_meet(
+                1001,
+                profile,
+                preview=True,
+            )
+
+        markup = self.common.bot.sent_photos[0][3]
+        self.assertEqual(
+            [button.text for row in markup.inline_keyboard for button in row],
+            ['Опубликовать и участвовать', 'Изменить', 'Отмена'],
+        )
+
+    async def test_meet_edit_has_the_existing_profile_location_action(self):
+        profile = {
+            'uuid': 'profile-uuid',
+            'username': 'profilesid',
+            'first_name': 'Person',
+            'dob': '2000-01-01',
+            'photo': 'photo-url',
+        }
+        with mock.patch.object(
+            self.common.Misc,
+            'count_meet_invited',
+            mock.AsyncMock(return_value={'invited': 0, 'sympa_to': 0, 'sympa_from': 0}),
+        ), mock.patch.object(
+            self.common.Misc,
+            'get_photo_buffered',
+            mock.AsyncMock(return_value='photo'),
+        ):
+            await self.common.Misc.show_edit_meet(1001, profile, edit=True)
+
+        markup = self.common.bot.sent_photos[0][3]
+        location = next(
+            button for row in markup.inline_keyboard for button in row
+            if button.text == 'Место на карте'
+        )
+        self.assertEqual(
+            location.callback_data,
+            f'{self.common.KeyboardType.LOCATION}{self.common.KeyboardType.SEP}profile-uuid'
+            f'{self.common.KeyboardType.SEP}'
+            f'{self.common.KeyboardType.SEP}{self.common.Misc.CARD_TYPE_MEET}{self.common.KeyboardType.SEP}',
+        )
+
+    async def test_meet_launcher_labels_and_versioned_urls(self):
+        profile = {
+            'uuid': 'profile-uuid',
+            'username': 'profilesid',
+            'first_name': 'Person',
+            'dob': '2000-01-01',
+            'photo': 'photo-url',
+        }
+        with mock.patch.object(
+            self.common.Misc,
+            'count_meet_invited',
+            mock.AsyncMock(return_value={'invited': 0, 'sympa_to': 0, 'sympa_from': 0}),
+        ), mock.patch.object(
+            self.common.Misc,
+            'get_photo_buffered',
+            mock.AsyncMock(return_value='photo'),
+        ):
+            await self.common.Misc.show_edit_meet(1001, profile)
+
+        buttons = [button for row in self.common.bot.sent_photos[0][3].inline_keyboard for button in row]
+        launchers = {button.text: button.kwargs['web_app']['url'] for button in buttons if 'web_app' in button.kwargs}
+        self.assertEqual(
+            launchers,
+            {
+                'Карта знакомств': 'https://doverabot.ru?mini_app=1&v=%s' % self.common.CACHE_BURST_TOKEN,
+                'Доверие участников': 'https://mgraph.doverabot.ru?mini_app=1&v=%s' % self.common.CACHE_BURST_TOKEN,
+            },
+        )
 
 
 class PendingProfileCardTests(unittest.IsolatedAsyncioTestCase):
@@ -121,10 +272,10 @@ class PendingProfileCardTests(unittest.IsolatedAsyncioTestCase):
 
         reply, markup = send_card.await_args.args[:2]
         labels = [button.text for row in markup.inline_keyboard for button in row]
-        schema_button = next(button for row in markup.inline_keyboard for button in row if button.text == 'Схема доверия')
+        schema_button = next(button for row in markup.inline_keyboard for button in row if button.text == 'Сфера доверия')
         self.assertEqual(
             schema_button.kwargs['web_app']['url'],
-            'https://d3.doverabot.ru/?user_trusts=targetsid1&viewer_uuid=sender-uuid&mini_app=1',
+            'https://d3.doverabot.ru/?user_trusts=targetsid1&viewer_uuid=sender-uuid&mini_app=1&v=%s' % self.common.CACHE_BURST_TOKEN,
         )
         self.assertIn('Неподтверждённое имя Telegram: @pending_name', reply)
         self.assertNotIn('Написать', labels)

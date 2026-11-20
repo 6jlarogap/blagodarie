@@ -3,19 +3,64 @@
 <head>
     <title>Игра знакомств | Доверие</title>
     <meta http-equiv="Content-Type" content="text/html; charset=utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
     <script type="text/javascript" src="/js/jquery-lite.js?v=20260617T025615Z"></script>
 
     <link rel="stylesheet" href="/css/style.b1f090af3a5cbdbd.css?v=20260617T025615Z" />
 
     <!-- Для авторизации страницы через телеграм бот: js, css (начало) -->
     <script type="text/javascript" src="/js/clipboard-lite.js?v=20260617T025615Z"></script>
-    <link rel="stylesheet" href="/css/funcs.cfeff327ed20d9fb.css?v=20260617T025615Z" />
+    <link rel="stylesheet" href="/css/funcs.cfeff327ed20d9fb.css?v=20260830T151400Z" />
+    <style>
+        body {
+            background: var(--tg-theme-bg-color, #ffffff);
+            color: var(--tg-theme-text-color, #111111);
+        }
+        #map-heading {
+            box-sizing: border-box;
+            width: 100% !important;
+            margin: 0 !important;
+            padding: 4px 12px;
+            background: var(--tg-theme-bg-color, #ffffff);
+            color: var(--tg-theme-text-color, #111111);
+            text-align: center;
+        }
+        #id_subtitle_ {
+            display: block;
+            color: var(--tg-theme-text-color, #111111);
+            font-size: 1rem;
+            line-height: 1.25;
+        }
+        #id_subtitle_ h2, #id_subtitle_ h3, #id_subtitle_ big {
+            margin: 0;
+            font-size: inherit;
+            line-height: inherit;
+        }
+        #id_subtitle_ a { color: var(--tg-theme-link-color, #0000cc); }
+        #id_block_form, #id_meet_filters, #id_rental_filters {
+            color: var(--tg-theme-text-color, #111111);
+        }
+        #map {
+            box-sizing: border-box;
+            width: 100% !important;
+            margin: 0 !important;
+        }
+        #map-loading {
+            padding: 8px 12px;
+            background: rgba(255, 255, 255, 0.96);
+            color: #000;
+            font: 700 16px/1.4 sans-serif;
+            text-align: center;
+        }
+        #map-loading[hidden] { display: none; }
+        #id_address_, #id_legend { display: none !important; }
+    </style>
     <!--    js/local_settings.js может и не быть (ничего страшного).
             Для запуска функций в funcs.js из других доменов
     -->
     <script type="text/javascript" src="/js/local_settings.js?v=20260617T025615Z"></script>
-    <script type="text/javascript" src="/js/funcs.bdd3e8ce2968d4ce.js"></script>
+    <script type="text/javascript" src="https://telegram.org/js/telegram-web-app.js"></script>
+    <script type="text/javascript" src="/js/funcs.bdd3e8ce2968d4ce.js?v=__CACHE_BURST_TOKEN__"></script>
     <script type="text/javascript">
     (function() {
         var rentalKeys = [
@@ -30,12 +75,46 @@
         function hasRentalParams(params) {
             return rentalKeys.some(function(key) { return params.has(key); });
         }
+        var initialPointsRequest = true;
+        function mapLoadingStatus() {
+            return document.getElementById('map-loading');
+        }
+        function updateMapLoading(progress) {
+            var status = mapLoadingStatus();
+            if (!status) return;
+            var received = Math.max(0, Number(progress && progress.received) || 0);
+            var total = progress && progress.total != null ? Number(progress.total) : null;
+            status.textContent = total == null
+                ? 'Загрузка карты: получено ' + received + ' байт'
+                : 'Загрузка карты: получено ' + received + ' из ' + total + ' байт';
+            status.hidden = false;
+        }
+        function fitMapViewport() {
+            var map = document.getElementById('map');
+            if (!map) return;
+            var viewportBottom = window.innerHeight || document.documentElement.clientHeight;
+            if (window.visualViewport) {
+                viewportBottom = window.visualViewport.offsetTop + window.visualViewport.height;
+            }
+            var top = Math.max(0, map.getBoundingClientRect().top);
+            map.style.height = Math.max(1, Math.floor(viewportBottom - top)) + 'px';
+        }
         function patchApiRequest() {
             if (typeof window.api_request !== 'function' || window.api_request.__rentalPatched) {
                 return;
             }
             var originalApiRequest = window.api_request;
             window.api_request = async function(url, options) {
+                var initialPoints = initialPointsRequest && String(url).indexOf('/api/user/points/') !== -1;
+                if (initialPoints) {
+                    initialPointsRequest = false;
+                    options = Object.assign({}, options || {});
+                    var callerProgress = options.onProgress;
+                    options.onProgress = function(progress) {
+                        updateMapLoading(progress);
+                        if (callerProgress) callerProgress(progress);
+                    };
+                }
                 var params = paramsFromUrl();
                 if (String(url).indexOf('/api/user/points/') !== -1 && hasRentalParams(params)) {
                     options = options || {};
@@ -47,7 +126,28 @@
                         }
                     });
                 }
-                return originalApiRequest.call(this, url, options);
+                try {
+                    var result = await originalApiRequest.call(this, url, options);
+                    if (initialPoints) {
+                        var status = mapLoadingStatus();
+                        if (result && result.ok) {
+                            if (status) status.hidden = true;
+                        } else if (status) {
+                            status.textContent = 'Не удалось загрузить карту.';
+                        }
+                    }
+                    return result;
+                } catch (error) {
+                    if (initialPoints) {
+                        var status = mapLoadingStatus();
+                        if (status) status.textContent = 'Не удалось загрузить карту.';
+                    }
+                    throw error;
+                } finally {
+                    if (initialPoints) {
+                        requestAnimationFrame(fitMapViewport);
+                    }
+                }
             };
             window.api_request.__rentalPatched = true;
         }
@@ -86,18 +186,23 @@
             }
         }
         patchApiRequest();
+        window.addEventListener('resize', fitMapViewport, {passive: true});
+        if (window.visualViewport) {
+            window.visualViewport.addEventListener('resize', fitMapViewport, {passive: true});
+        }
+        document.addEventListener('DOMContentLoaded', fitMapViewport);
         document.addEventListener('DOMContentLoaded', setupRentalFilters);
     })();
     </script>
     <!-- Для авторизации страницы через телеграм бот: js, css (конец) -->
 
 
-  <script type="module" crossorigin src="/assets/index-CiK9ZceY.db6dd69cbd9fd7a1.js"></script>
+  <script type="module" crossorigin src="/assets/index-CiK9ZceY.js?v=__CACHE_BURST_TOKEN__"></script>
   <link rel="stylesheet" crossorigin href="/assets/index-CC6Dz5n8.7e5ffe99f1288c19.css">
 </head>
 <body style="margin:0">
 
-    <div style="margin:auto; width: 70%;text-align:center;">
+    <div id="map-heading" style="margin:auto; width: 70%;text-align:center;">
         <span id="id_subtitle_"></span>
         <span id="id_address_"></span>
     </div>
@@ -197,8 +302,9 @@
         <hr />
     </div>
 
+    <div id="map-loading" role="status" aria-live="polite">Загрузка карты: ожидание данных…</div>
     <div style="margin:auto;width: 100%" id="progress"><div id="progress-bar"></div></div>
-    <div style="margin:auto;width: 100%; height:85vh" id="map"></div>
+    <div style="margin:auto;width: 100%; height:240px" id="map"></div>
     <div id="id_horz_bar_1" style= "background-color: #EBEBEB; width: 100%;text-align:center; display: none;">
         <br /><br />
             Найдите на карте место, где Вы находитесь, — и по тому месту <b><i>двойной</i> клик</b>

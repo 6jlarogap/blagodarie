@@ -4,6 +4,7 @@ redis
 APScheduler
 Pillow
 qrcode
+aiohttp
 
 # pillar-youtube-upload
 

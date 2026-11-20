@@ -4,18 +4,20 @@ import datetime
 import json
 import time
 import urllib.parse
+import importlib
 from decimal import Decimal
 from io import BytesIO
 from unittest import mock
 
 from django.contrib.auth.models import Group, User
+from django.apps import apps
 from django.db import transaction
 from django.test import RequestFactory, SimpleTestCase, TestCase, override_settings
 from rest_framework.test import APIClient, APIRequestFactory
 from rest_framework.authtoken.models import Token
 
 from contact.models import CurrentState, Journal, Key, KeyType, OperationType
-from users.models import Oauth, Offer, Profile, TelegramRelationRecheckNotice, RentalEquipmentType, RentalOffer, RentalOfferMessage, \
+from users.models import Oauth, Offer, Profile, TelegramRelationRecheckNotice, RentalEquipmentType, RentalOffer, RentalOfferMessage, ServiceOfferReferrer, \
     RentalReservationEvent, RentalReservationIntent, RentalReservationPaymentProof, TgDesc, \
     VpnDonorPreference, VpnFeedbackTicket, VpnProfile, VpnRunwayLedgerEntry, \
     VpnServerRunway, VpnStatsSnapshot, VpnTrafficPeriod
@@ -77,6 +79,43 @@ class TelegramMiniAppInitDataTests(SimpleTestCase):
     def test_empty_bot_token_is_rejected(self):
         with self.assertRaisesMessage(Exception, 'TELEGRAM_BOT_TOKEN'):
             ApiAuthTelegram().check_web_app_input(self.make_init_data())
+
+
+@override_settings(TELEGRAM_BOT_TOKEN='123456:test-token')
+class TelegramMiniAppAuthPhotoTimeoutTests(TestCase):
+
+    bot_token = '123456:test-token'
+
+    def make_init_data(self):
+        values = {
+            'auth_date': str(int(time.time())),
+            'query_id': 'AAH-photo-timeout',
+            'user': json.dumps({
+                'id': 12346,
+                'first_name': 'Photo Timeout',
+                'username': 'photo_timeout',
+                'photo_url': 'https://t.me/i/userpic/320/timeout.jpg',
+            }, separators=(',', ':')),
+        }
+        data_check_string = '\n'.join('%s=%s' % item for item in sorted(values.items()))
+        secret_key = hmac.new(b'WebAppData', self.bot_token.encode(), hashlib.sha256).digest()
+        values['hash'] = hmac.new(
+            secret_key, data_check_string.encode(), hashlib.sha256,
+        ).hexdigest()
+        return urllib.parse.urlencode(values)
+
+    @mock.patch('app.models.urllib.request.urlopen', side_effect=TimeoutError)
+    def test_auth_returns_token_when_photo_download_times_out(self, urlopen):
+        response = self.client.post(
+            '/api/auth/telegram/',
+            data=urllib.parse.urlencode({'init_data': self.make_init_data()}),
+            content_type='application/x-www-form-urlencoded',
+        )
+
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertTrue(response.data['auth_token'])
+        urlopen.assert_called_once()
+        self.assertEqual(urlopen.call_args.kwargs['timeout'], 5)
 
 
 @override_settings(TELEGRAM_BOT_TOKEN='123456:test-token')
@@ -153,6 +192,35 @@ class TelegramPendingProfileTests(TestCase):
         offer_point = next(point for point in response.data['points'] if point.get('is_offer'))
         self.assertEqual(offer_point['subject_kind'], 'channel')
         self.assertEqual(offer_point['subject_kind_label'], 'Канал')
+        self.client.force_authenticate(user=None)
+
+    def test_user_points_meet_includes_authenticated_viewer_as_self(self):
+        viewer = User.objects.create_user(username='meet-viewer', first_name='Viewer')
+        Group.objects.create(pk=2, name='meetgame_admin').user_set.add(viewer)
+        Profile.objects.create(
+            user=viewer,
+            did_meet=1,
+            gender='m',
+            latitude=55.75,
+            longitude=37.61,
+        )
+        other = User.objects.create_user(username='meet-other', first_name='Other')
+        Profile.objects.create(
+            user=other,
+            did_meet=1,
+            gender='f',
+            latitude=55.76,
+            longitude=37.62,
+        )
+
+        self.client.force_authenticate(user=viewer)
+        for params in ({'meet': '1'}, {'meet': '1', 'admin': '1'}):
+            response = self.client.get('/api/user/points/', params)
+            self.assertEqual(response.status_code, 200, response.data)
+            points = {point['title']: point for point in response.data['points']}
+            self.assertEqual(set(points), {'Viewer (0)', 'Other (0)'})
+            self.assertTrue(points['Viewer (0)']['is_self'])
+            self.assertNotIn('is_self', points['Other (0)'])
         self.client.force_authenticate(user=None)
 
     def test_user_points_video_votes_add_subject_metadata(self):
@@ -621,6 +689,306 @@ class ApiRentalOfferTests(TestCase):
         self.owner_profile = Profile.objects.create(user=self.owner)
         self.requester = User.objects.create_user(username='requester', first_name='Requester')
         self.requester_profile = Profile.objects.create(user=self.requester)
+
+    @override_settings(TELEGRAM_BOT_TOKEN=bot_token)
+    def test_service_offer_sid_is_stable_and_lookup_is_visibility_checked(self):
+        service = RentalOffer.objects.create(
+            owner=self.owner,
+            kind=RentalOffer.KIND_SERVICE,
+            status=RentalOffer.STATUS_ACTIVE,
+            title='Service',
+            offer_sid='AbCdEf1234',
+        )
+        rental = RentalOffer.objects.create(owner=self.owner, title='Rental')
+        self.assertRegex(service.offer_sid, r'^[A-Za-z0-9]{10}$')
+        self.assertIsNone(rental.offer_sid)
+        sid = service.offer_sid
+        service.title = 'Updated'
+        service.save(update_fields=('title',))
+        self.assertEqual(service.offer_sid, sid)
+        service.offer_sid = 'Z' * 10
+        service.save(update_fields=('offer_sid',))
+        self.assertEqual(service.offer_sid, sid)
+        params = dict(
+            offer_sid=sid,
+            kind=RentalOffer.KIND_SERVICE,
+            user_uuid=str(self.owner_profile.uuid),
+            tg_token=self.bot_token,
+        )
+        response = self.client.get('/api/rental/offer/', params)
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data['offer']['offer_sid'], sid)
+        ServiceOfferReferrer.objects.create(offer=service, referrer=self.requester)
+        enrolled = self.client.get('/api/rental/offer/', dict(params, user_uuid=str(self.requester_profile.uuid)))
+        self.assertEqual(enrolled.data['offer']['viewer_referrer_sid'], self.requester.username)
+        forged = self.client.get('/api/rental/offer/', dict(params, user_uuid=str(self.owner_profile.uuid)))
+        self.assertNotIn('viewer_referrer_sid', forged.data['offer'])
+        public_params = dict(params, user_uuid=str(self.requester_profile.uuid))
+        public_params.pop('tg_token')
+        anonymous = self.client.get('/api/rental/offer/', public_params)
+        self.assertEqual(anonymous.status_code, 200)
+        self.assertNotIn('viewer_referrer_sid', anonymous.data['offer'])
+        bad_token = self.client.get('/api/rental/offer/', dict(public_params, tg_token='invalid'))
+        self.assertNotIn('viewer_referrer_sid', bad_token.data['offer'])
+        authenticated = APIClient()
+        authenticated.force_authenticate(user=self.owner)
+        logged_owner = authenticated.get('/api/rental/offer/', public_params)
+        self.assertNotIn('viewer_referrer_sid', logged_owner.data['offer'])
+        authenticated.force_authenticate(user=self.requester)
+        logged_referrer = authenticated.get('/api/rental/offer/', dict(public_params, user_uuid=str(self.owner_profile.uuid)))
+        self.assertEqual(logged_referrer.data['offer']['viewer_referrer_sid'], self.requester.username)
+        other_service = RentalOffer.objects.create(owner=self.owner, kind='service', status='active')
+        isolated = authenticated.get('/api/rental/offer/', dict(public_params, offer_sid=other_service.offer_sid))
+        self.assertNotIn('viewer_referrer_sid', isolated.data['offer'])
+        self.assertEqual(
+            self.client.get('/api/rental/offer/', dict(params, offer_sid='bad')).status_code,
+            404,
+        )
+        self.assertEqual(
+            self.client.get('/api/rental/offer/', dict(params, offer_sid='A' * 10)).status_code,
+            404,
+        )
+        self.assertEqual(
+            self.client.get('/api/rental/offer/', dict(params, kind=RentalOffer.KIND_RENTAL)).status_code,
+            404,
+        )
+
+        self.assertEqual(self.client.get('/api/rental/offer/', dict(params, offer_sid=sid.lower())).status_code, 404)
+        visitor = dict(params, user_uuid=str(self.requester_profile.uuid))
+        service.visibility = RentalOffer.VISIBILITY_PRIVATE
+        service.save(update_fields=('visibility',))
+        self.assertEqual(self.client.get('/api/rental/offer/', visitor).status_code, 200)
+        service.status = RentalOffer.STATUS_DRAFT
+        service.save(update_fields=('status',))
+        self.assertEqual(self.client.get('/api/rental/offer/', visitor).status_code, 404)
+        service.status = RentalOffer.STATUS_ACTIVE
+        service.save(update_fields=('status',))
+        CurrentState.objects.create(user_from=self.requester, user_to=self.owner, attitude=CurrentState.MISTRUST)
+        self.assertEqual(self.client.get('/api/rental/offer/', visitor).status_code, 404)
+
+    def test_service_offer_sid_retries_unique_collision(self):
+        RentalOffer.objects.create(
+            owner=self.owner,
+            kind=RentalOffer.KIND_SERVICE,
+            status=RentalOffer.STATUS_ACTIVE,
+            offer_sid='A' * 10,
+        )
+        with mock.patch('users.models.random.choices', side_effect=[list('A' * 10), list('B' * 10)]):
+            service = RentalOffer.objects.create(owner=self.owner, kind=RentalOffer.KIND_SERVICE)
+        self.assertEqual(service.offer_sid, 'B' * 10)
+
+    def test_service_offer_sid_migration_backfills_only_services(self):
+        service = RentalOffer.objects.create(owner=self.owner, kind=RentalOffer.KIND_SERVICE)
+        rental = RentalOffer.objects.create(owner=self.owner, kind=RentalOffer.KIND_RENTAL)
+        RentalOffer.objects.create(owner=self.owner, kind=RentalOffer.KIND_SERVICE, offer_sid='C' * 10)
+        RentalOffer.objects.filter(pk__in=(service.pk, rental.pk)).update(offer_sid=None)
+        migration = importlib.import_module('users.migrations.0070_service_offer_sid')
+        with mock.patch.object(migration.random, 'choices',
+                               side_effect=[list('C' * 10), list('D' * 10)]):
+            migration.backfill_service_offer_sids(apps, None)
+        service.refresh_from_db()
+        rental.refresh_from_db()
+        self.assertEqual(service.offer_sid, 'D' * 10)
+        self.assertIsNone(rental.offer_sid)
+        stable_sid = service.offer_sid
+        migration.backfill_service_offer_sids(__import__('django').apps.apps, None)
+        service.refresh_from_db()
+        self.assertEqual(service.offer_sid, stable_sid)
+
+    @override_settings(TELEGRAM_BOT_TOKEN=bot_token)
+    def test_service_draft_publication_and_isolation(self):
+        url = '/api/rental/offer/'
+        auth = dict(tg_token=self.bot_token, user_uuid=str(self.owner_profile.uuid))
+        created = self.client.post(url, dict(auth, kind='service'), format='json')
+        self.assertEqual(created.status_code, 200, created.data)
+        sid = created.data['offer']['offer_sid']
+        payload = dict(auth, offer_sid=sid)
+        read = dict(offer_sid=sid, kind='service', user_uuid=auth['user_uuid'])
+        self.assertEqual(self.client.get(url, read).status_code, 404)
+        self.assertEqual(self.client.get(url, dict(read, tg_token=self.bot_token)).status_code, 200)
+        self.assertEqual(self.client.get(url, dict(read, tg_token=self.bot_token,
+                         user_uuid=str(self.requester_profile.uuid))).status_code, 404)
+        self.assertEqual(self.client.put(url, dict(payload, title='forged',
+                         user_uuid=str(self.requester_profile.uuid)), format='json').status_code, 403)
+        self.assertEqual(self.client.put(url, dict(payload, status='active'), format='json').status_code, 400)
+        media = [dict(file_type='photo', file_id='saved-photo', chat_id=1, message_id=2)]
+        fields = dict(title='Service', description_text='Current description', advance_amount='123.45',
+                      address='Moscow', service_media=media, draft_step='bank')
+        saved = self.client.put(url, dict(payload, **fields), format='json')
+        self.assertEqual(saved.status_code, 200, saved.data)
+        loaded = APIClient().get(url, dict(read, tg_token=self.bot_token)).data['offer']
+        self.assertEqual(loaded['draft_step'], 'bank')
+        self.assertEqual(loaded['advance_amount'], '123.45')
+        self.assertEqual(loaded['desc'][0]['file_id'], 'saved-photo')
+        self.assertEqual(self.client.put(url, dict(payload, status='active'), format='json').status_code, 400)
+        self.assertEqual(
+            self.client.put(url, dict(payload, status='active'), format='json').data['message'],
+            'Заполните реквизиты для перевода перед публикацией',
+        )
+        key_type, _ = KeyType.objects.get_or_create(pk=KeyType.BANKING_DETAILS_ID, defaults={'title': 'Bank'})
+        Key.objects.create(owner=self.owner, type=key_type, value='private bank')
+        published = self.client.put(url, dict(payload, status='active'), format='json')
+        self.assertEqual(published.status_code, 200, published.data)
+        legacy_contact = self.client.put(
+            url, dict(payload, contact_text='Legacy contact', draft_step='contact_text'), format='json'
+        )
+        self.assertEqual(legacy_contact.status_code, 200, legacy_contact.data)
+        self.assertEqual(legacy_contact.data['offer']['contact_text'], 'Legacy contact')
+        self.assertEqual(legacy_contact.data['offer']['draft_step'], 'contact_text')
+        public = self.client.get(url, dict(read, include_payment='on'))
+        self.assertEqual(public.status_code, 200)
+        self.assertNotIn('payment_details', public.data['offer'])
+        self.assertNotIn('private bank', str(public.data))
+        self.assertEqual(self.client.get(url, {'uuid': sid, 'kind': 'service'}).status_code, 404)
+        reservation = self.client.post('/api/rental/reservation/', dict(
+            tg_token=self.bot_token, user_uuid=str(self.requester_profile.uuid), offer_uuid=sid), format='json')
+        self.assertEqual(reservation.status_code, 400)
+        for status_value in ('paused', 'active', 'archived'):
+            changed = self.client.put(url, dict(payload, status=status_value, title='Edited'), format='json')
+            self.assertEqual(changed.status_code, 200, changed.data)
+            self.assertEqual(changed.data['offer']['offer_sid'], sid)
+            self.assertEqual(self.client.get(url, read).data['offer']['title'], 'Edited')
+        self.assertEqual(self.client.put(url, dict(payload, status='draft'), format='json').status_code, 400)
+
+    @override_settings(TELEGRAM_BOT_TOKEN=bot_token)
+    def test_contact_supports_service_kind_and_keeps_rental_default(self):
+        Oauth.objects.create(user=self.owner, provider=Oauth.PROVIDER_TELEGRAM, uid='owner-tg', username='owner_tg')
+        service = RentalOffer.objects.create(
+            owner=self.owner,
+            kind=RentalOffer.KIND_SERVICE,
+            status=RentalOffer.STATUS_ACTIVE,
+            title='Service',
+        )
+        rental = RentalOffer.objects.create(
+            owner=self.owner,
+            kind=RentalOffer.KIND_RENTAL,
+            status=RentalOffer.STATUS_ACTIVE,
+            title='Rental',
+        )
+        self.requester.username = ''
+        self.requester.save(update_fields=('username',))
+        auth = dict(tg_token=self.bot_token, user_uuid=str(self.requester_profile.uuid), message='Hello')
+        service_response = self.client.post(
+            '/api/rental/contact/',
+            dict(auth, kind=RentalOffer.KIND_SERVICE, offer_sid=service.offer_sid),
+            format='json',
+        )
+        self.assertEqual(service_response.status_code, 200, service_response.data)
+        self.assertNotIn('payment_details', service_response.data['offer'])
+        self.assertEqual(service_response.data['owner']['tg_data'][0]['tg_uid'], 'owner-tg')
+        rental_response = self.client.post(
+            '/api/rental/contact/', dict(auth, offer_uuid=str(rental.uuid)), format='json'
+        )
+        self.assertEqual(rental_response.status_code, 200, rental_response.data)
+        self.assertIn('payment_details', rental_response.data['offer'])
+        self.assertEqual(
+            self.client.post('/api/rental/contact/', dict(auth, kind='other', offer_sid=service.offer_sid), format='json').status_code,
+            400,
+        )
+        for status_value in (RentalOffer.STATUS_DRAFT, RentalOffer.STATUS_PAUSED, RentalOffer.STATUS_ARCHIVED):
+            hidden = RentalOffer.objects.create(
+                owner=self.owner, kind=RentalOffer.KIND_SERVICE, status=status_value, title=status_value,
+            )
+            response = self.client.post(
+                '/api/rental/contact/',
+                dict(auth, kind=RentalOffer.KIND_SERVICE, offer_sid=hidden.offer_sid),
+                format='json',
+            )
+            self.assertEqual(response.status_code, 400)
+            self.assertEqual(response.data['message'], 'Офер услуги не найден')
+        self.assertEqual(
+            self.client.post('/api/rental/contact/', dict(message='Hello', offer_sid=service.offer_sid), format='json').status_code,
+            400,
+        )
+        self.assertEqual(
+            self.client.post(
+                '/api/rental/contact/',
+                dict(auth, kind='service', user_uuid=str(self.owner_profile.uuid), offer_sid=service.offer_sid),
+                format='json',
+            ).status_code,
+            400,
+        )
+        response = self.client.post('/api/rental/contact/', dict(
+            auth, kind='service', user_uuid='invalid-actor', offer_sid=service.offer_sid), format='json')
+        self.assertEqual(response.status_code, 400)
+
+    @override_settings(TELEGRAM_BOT_TOKEN=bot_token)
+    def test_service_money_and_media_atomicity(self):
+        offer = RentalOffer.objects.create(owner=self.owner, kind='service', status='draft', advance_amount='1.01')
+        payload = dict(tg_token=self.bot_token, user_uuid=str(self.owner_profile.uuid), offer_sid=offer.offer_sid)
+        for amount in ('0', '-1', 'NaN', 'Infinity', '1.001', '10000000000', '', 'oops'):
+            response = self.client.put('/api/rental/offer/', dict(payload, title='must rollback', advance_amount=amount), format='json')
+            self.assertEqual(response.status_code, 400, (amount, response.data))
+            offer.refresh_from_db()
+            self.assertEqual(offer.advance_amount, Decimal('1.01'))
+            self.assertEqual(offer.title, '')
+        media = [dict(file_type='video', file_id='video', chat_id=1, message_id=3),
+                 dict(file_type='photo', file_id='photo', chat_id=1, message_id=2)]
+        valid = self.client.put('/api/rental/offer/', dict(payload, service_media=media), format='json')
+        self.assertEqual(valid.status_code, 200, valid.data)
+        self.assertEqual([m['file_id'] for m in valid.data['offer']['desc']], ['photo', 'video'])
+        bad = self.client.put('/api/rental/offer/', dict(payload, title='rollback', service_media=[{}]), format='json')
+        self.assertEqual(bad.status_code, 400)
+        offer.refresh_from_db()
+        self.assertEqual(offer.title, '')
+        self.assertEqual(offer.tgdesc.count(), 2)
+        self.assertEqual(self.client.put('/api/rental/offer/', dict(payload, kind='rental'), format='json').status_code, 400)
+
+    @override_settings(TELEGRAM_BOT_TOKEN=bot_token)
+    def test_service_sid_identity_and_thumbnail(self):
+        from users.views import ApiRentalMediaThumbnail
+        offer = RentalOffer.objects.create(owner=self.owner, kind='service', status='draft')
+        media = TgDesc.objects.create(message_id=41, chat_id=42, file_id='photo', file_type='photo')
+        offer.tgdesc.add(media)
+        auth = dict(tg_token=self.bot_token, user_uuid=str(self.owner_profile.uuid))
+        payload = dict(auth, kind='service', offer_sid=offer.offer_sid)
+        response = self.client.get('/api/rental/offer/', payload)
+        self.assertEqual(response.status_code, 200)
+        self.assertNotIn('uuid', response.data['offer'])
+        self.assertNotIn('rental_offer_id', response.data['offer'])
+        self.assertIn('offer_sid=', response.data['offer']['media'][0]['thumbnail_url'])
+        for key in ('offer_uuid', 'uuid', 'offer_id', 'rental_offer_id', 'service_uuid'):
+            self.assertEqual(self.client.get('/api/rental/offer/', dict(payload, **{key: str(offer.uuid)})).status_code, 404)
+            self.assertEqual(self.client.get('/api/rental/offer/', dict(payload, owner_uuid=str(self.owner_profile.uuid), **{key: str(offer.uuid)})).status_code, 400)
+            self.assertEqual(self.client.put('/api/rental/offer/', dict(payload, **{key: str(offer.uuid)}), format='json').status_code, 400)
+            self.assertEqual(self.client.post('/api/rental/offer/', dict(payload, **{key: str(offer.uuid)}), format='json').status_code, 400)
+        self.assertEqual(self.client.put('/api/rental/offer/', dict(payload, offer_sid=1234567890), format='json').status_code, 400)
+        with mock.patch.object(ApiRentalMediaThumbnail, 'telegram_file_bytes', return_value=b'photo'), \
+             mock.patch.object(ApiRentalMediaThumbnail, 'thumbnail_bytes', return_value=b'jpeg'):
+            url = '/api/rental/media/%s/thumbnail/' % media.pk
+            self.assertEqual(self.client.get(url, dict(auth, offer_sid=offer.offer_sid)).status_code, 200)
+            self.assertEqual(self.client.get(url, dict(auth, offer_uuid=str(offer.uuid))).status_code, 404)
+
+    @override_settings(TELEGRAM_BOT_TOKEN=bot_token)
+    def test_owner_pagination_across_offer_types(self):
+        for kind in ('rental', 'service'):
+            RentalOffer.objects.bulk_create([RentalOffer(owner=self.owner, kind=kind, status='draft', title=str(i),
+                offer_sid=('Offer%05d' % i) if kind == 'service' else None) for i in range(53)])
+        Offer.objects.bulk_create([Offer(owner=self.owner, question=str(i)) for i in range(53)])
+        RentalOffer.objects.create(owner=self.requester, kind='service', title='private')
+        for kind in ('rental', 'service', 'legacy'):
+            legacy = kind == 'legacy'
+            url = '/api/offer/list/' if legacy else '/api/rental/offer/'
+            params = dict(tg_token=self.bot_token, number=5)
+            params.update({'uuid': str(self.owner_profile.uuid)} if legacy else
+                          {'owner_uuid': str(self.owner_profile.uuid), 'kind': kind, 'status': 'draft'})
+            seen = []
+            for offset in range(0, 55, 5):
+                response = self.client.get(url, dict(params, offset=offset))
+                self.assertEqual(response.status_code, 200, response.data)
+                rows = response.data['offers']
+                seen.extend(str(row['offer']['uuid'] if legacy else row['offer_sid'] if kind == 'service' else row['uuid']) for row in rows)
+                self.assertEqual(response.data['has_next'], offset + 5 < 53)
+            self.assertEqual(len(seen), 53)
+            self.assertEqual(len(set(seen)), 53)
+            self.assertEqual(self.client.get(url, dict(params, offset=55)).data['offers'], [])
+            self.assertEqual(self.client.get(url, dict(params, offset=-1)).status_code, 400)
+            self.assertEqual(self.client.get(url, dict(params, offset='bad')).status_code, 400)
+            self.assertEqual(self.client.get(url, dict(params, offset=0, tg_token='wrong')).status_code, 400)
+            old = self.client.get(url, params)
+            self.assertIsInstance(old.data, list if legacy else dict)
+            if not legacy:
+                self.assertNotIn('has_next', old.data)
 
     @override_settings(TELEGRAM_BOT_TOKEN=bot_token)
     def test_create_rental_offer(self):
@@ -1917,3 +2285,27 @@ class ApiVpnMvpTests(TestCase):
         ticket = VpnFeedbackTicket.objects.get()
         self.assertEqual(ticket.reason, VpnFeedbackTicket.REASON_CONFIG_FAILED)
         self.assertEqual(ticket.artifact_label, response.data['artifact_label'])
+
+
+@override_settings(TELEGRAM_BOT_TOKEN='123456:test-token')
+class ApiProfileGeodataTests(TestCase):
+
+    def test_coordinate_write_survives_reverse_geocoder_failure(self):
+        user = User.objects.create_user(username='geodata-user', first_name='Geodata User')
+        profile = Profile.objects.create(user=user)
+
+        with mock.patch(
+            'app.models.Nominatim',
+            side_effect=RuntimeError('geocoder unavailable'),
+        ):
+            response = APIClient().put('/api/profile', {
+                'tg_token': '123456:test-token',
+                'uuid': str(profile.uuid),
+                'latitude': '55.75',
+                'longitude': '37.61',
+            }, format='json')
+
+        self.assertEqual(response.status_code, 200, response.data)
+        profile.refresh_from_db()
+        self.assertEqual(profile.latitude, 55.75)
+        self.assertEqual(profile.longitude, 37.61)
