@@ -1139,7 +1139,7 @@ import { mergeGraphLinks, mergeGraphNodes } from './progressive-graph.js';
                 element.dispatchEvent(new PointerEvent('pointerleave'));
                 drag.enabled = false;
                 finishDrag();
-                orbit.enableRotate = orbit.enablePan = orbit.enableZoom = true;
+                if (!embedded_group) orbit.enableRotate = orbit.enablePan = orbit.enableZoom = true;
             }
         };
         const move = event => {
@@ -1185,7 +1185,7 @@ import { mergeGraphLinks, mergeGraphNodes } from './progressive-graph.js';
         Graph.graphData(graphData);
         drag_objects_dirty = true;
     };
-    Graph = ForceGraph3D({ controlType: 'orbit' })
+    Graph = ForceGraph3D({ controlType: embedded_group ? 'trackball' : 'orbit' })
         .enableNodeDrag(false)
         .nodeThreeObject(node => node_draw(node))
         .nodePositionUpdate((nodeObject, coords, node) => anchor_viewer_node(nodeObject, node))
@@ -1774,7 +1774,8 @@ import { mergeGraphLinks, mergeGraphNodes } from './progressive-graph.js';
         Graph.d3AlphaDecay(0.08);
         Graph.cooldownTicks(0);
         const orbit = Graph.controls();
-        orbit.touches.TWO = THREE.TOUCH.DOLLY_ROTATE;
+        if (!embedded_group) orbit.touches.TWO = THREE.TOUCH.DOLLY_ROTATE;
+        const drag_flags = embedded_group ? ['noRotate', 'noPan'] : ['enableRotate', 'enablePan'];
         drag_controls = new DragControls([], Graph.camera(), Graph.renderer().domElement);
         drag_controls.addEventListener('dragstart', event => {
             const obj = event.object;
@@ -1785,8 +1786,8 @@ import { mergeGraphLinks, mergeGraphNodes } from './progressive-graph.js';
             const controls = Graph.controls();
             if (node === viewer_node) release_viewer_anchor();
             active_node_drag = { obj, graph_obj, node, controls, fx: node.fx, fy: node.fy, fz: node.fz,
-                rotate: controls.enableRotate, pan: controls.enablePan };
-            controls.enableRotate = controls.enablePan = false;
+                flags: drag_flags.map(flag => [flag, controls[flag]]) };
+            for (const flag of drag_flags) controls[flag] = embedded_group;
             node.fx = node.x; node.fy = node.y; node.fz = node.z;
             obj.__dragStart = obj.position.clone();
             obj.__dragPrevious = obj.position.clone();
@@ -1817,7 +1818,7 @@ import { mergeGraphLinks, mergeGraphNodes } from './progressive-graph.js';
                 if (state[key] === undefined) delete node[key]; else node[key] = state[key];
             }
             delete state.obj.__dragStart; delete state.obj.__dragPrevious;
-            state.controls.enableRotate = state.rotate; state.controls.enablePan = state.pan;
+            for (const [flag, value] of state.flags) state.controls[flag] = value;
             active_node_drag = null;
             Graph.d3ReheatSimulation();
         };

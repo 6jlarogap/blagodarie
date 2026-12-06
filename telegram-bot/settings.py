@@ -131,6 +131,10 @@ SHORT_ID_LINK = 'doverabot.ru/t/%s'
 #
 BOT_ADMINS = ()
 
+OPENFLUX_OWNER_ID = 0
+OPENFLUX_PROFILE_PATH = ''
+OPENFLUX_PROFILE_LABEL = ''
+
 # Выбираем из фото пользователей, которые шлют сообщения в бот, не меньше такого, в байтах:
 #
 PHOTO_MAX_SIZE = 320 * 320

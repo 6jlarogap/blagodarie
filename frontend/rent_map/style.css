@@ -931,6 +931,17 @@ h2 {
   border-block-start: 1px solid var(--line);
 }
 
+.group-point-roster {
+  max-height: min(45vh, 320px);
+  overflow-y: auto;
+}
+
+.group-point-roster summary {
+  align-content: center;
+  min-height: 48px;
+  cursor: pointer;
+}
+
 .service-participant-point,
 .service-offer-point {
   display: grid;
@@ -965,7 +976,33 @@ h2 {
   background: #f1f5f9;
   color: #475569;
 }
-.service-participant-fallback[hidden] { display: none; }
+.service-participant-avatar [hidden] { display: none; }
+
+.group-profile-avatar {
+  width: 48px;
+  height: 48px;
+  margin-bottom: 8px;
+}
+
+.group-profile-card button,
+.group-profile-card a {
+  min-height: 48px;
+  display: inline-flex;
+  align-items: center;
+}
+
+.group-profile-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 8px;
+}
+
+.group-profile-actions [aria-pressed="true"] {
+  color: #fff;
+  background: #176b4b;
+}
+
 
 .service-offer-point {
   border-radius: 5px;
@@ -1010,6 +1047,75 @@ h2 {
 
 .service-candidate-pin[hidden] { display: none; }
 
+.map-point-picker,
+.map-point-toast {
+  position: absolute;
+  z-index: 860;
+  left: calc(12px + max(env(safe-area-inset-left, 0px), var(--tg-safe-area-inset-left, 0px) + var(--tg-content-safe-area-inset-left, 0px)));
+  right: calc(12px + max(env(safe-area-inset-right, 0px), var(--tg-safe-area-inset-right, 0px) + var(--tg-content-safe-area-inset-right, 0px)));
+  width: fit-content;
+  max-width: 440px;
+  margin-inline: auto;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+
+.map-point-picker {
+  top: calc(12px + max(env(safe-area-inset-top, 0px), var(--tg-safe-area-inset-top, 0px) + var(--tg-content-safe-area-inset-top, 0px)));
+}
+
+.map-point-picker p { margin: 0; }
+.map-point-picker p:first-child { font-weight: 600; }
+.map-point-picker #mapPointStatus:not(:empty) { margin-top: 8px; }
+.map-point-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.map-point-actions .button { min-width: 48px; min-height: 48px; }
+.map-point-actions .button:focus-visible { outline: 3px solid var(--teal-dark); outline-offset: 2px; }
+.map-address-search {
+  position: fixed;
+  bottom: calc(12px + max(env(safe-area-inset-bottom, 0px), var(--tg-safe-area-inset-bottom, 0px) + var(--tg-content-safe-area-inset-bottom, 0px)));
+  left: calc(80px + max(env(safe-area-inset-left, 0px), var(--tg-safe-area-inset-left, 0px) + var(--tg-content-safe-area-inset-left, 0px)));
+  right: max(12px, env(safe-area-inset-right, 0px));
+  width: auto;
+  max-width: 440px;
+  max-height: 45vh;
+  max-height: 45dvh;
+  overflow: auto;
+  margin: auto;
+  padding: 4px;
+  background: #fff;
+  border: 1px solid #cfd8d3;
+  border-radius: 8px;
+  color: #17211d;
+}
+.map-address-search button, .map-address-search input { box-sizing: border-box; min-width: 48px; min-height: 48px; padding: 0 10px; border: 1px solid #cfd8d3; border-radius: 6px; color: inherit; background: white; font: inherit; }
+.map-address-search .map-address-body { display: grid; gap: 4px; padding: 4px; }
+.map-address-search .map-address-entry { display: flex; gap: 4px; }
+.map-address-search input { flex: 1; width: 12em; }
+.map-address-search .map-address-results { display: grid; gap: 4px; }
+.map-address-search .map-address-results button { text-align: left; }
+.map-address-search[hidden], .map-address-search [hidden] { display: none; }
+.map-point-actions #mapPointRemove { color: var(--red); }
+.map-point-toast {
+  bottom: calc(60px + max(env(safe-area-inset-bottom, 0px), var(--tg-safe-area-inset-bottom, 0px) + var(--tg-content-safe-area-inset-bottom, 0px)));
+  pointer-events: none;
+}
+
+.map-point-toast:empty {
+  clip-path: inset(50%);
+}
+
+.map-point-picker[hidden],
+.map-point-actions [hidden],
+.map-point-picking :is(.map-menu-button, .profile-point-control, .service-controls, .service-map-links, .map-status, .subject-legend, #filterForm, #listPane, #groupLoadProgress),
+.map-point-picking :is(.leaflet-marker-pane, .leaflet-shadow-pane, .leaflet-overlay-pane, .leaflet-tooltip-pane, .leaflet-popup-pane) {
+  display: none;
+}
+
+.map-point-picking .map-pane .leaflet-control-zoom a { width: 48px; height: 48px; line-height: 46px; }
+
 @media (max-width: 520px) {
   .service-controls {
     max-height: calc(35% - 16px);
@@ -1029,9 +1135,84 @@ h2 {
 .profile-point-button svg { width: 24px; height: 24px; fill: #176b4b; stroke: white; stroke-width: 1.8; stroke-linejoin: round; }
 .profile-point-button svg circle { fill: white; stroke: none; }
 .profile-point-menu { position: fixed; top: calc(64px + env(safe-area-inset-top)); right: calc(12px + env(safe-area-inset-right)); bottom: auto; width: min(280px, calc(100vw - 32px)); max-height: min(28dvh, 220px); overflow-y: auto; padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: white; box-shadow: 0 4px 14px rgba(24,38,33,.2); }
-.profile-point-menu button { min-height: 44px; width: 100%; margin-block: 3px; }
+.profile-point-menu button { min-height: 48px; width: 100%; margin-block: 3px; }
 .profile-point-menu p { margin: 6px 0 0; }
 .profile-point-menu > [hidden] { display: none !important; }
+
+.group-map-sources {
+  position: fixed;
+  z-index: 840;
+  top: calc(12px + max(env(safe-area-inset-top, 0px), (var(--tg-safe-area-inset-top, 0px) + var(--tg-content-safe-area-inset-top, 0px))));
+  right: calc(12px + max(env(safe-area-inset-right, 0px), (var(--tg-safe-area-inset-right, 0px) + var(--tg-content-safe-area-inset-right, 0px))));
+  width: min(16rem, 60vw);
+  min-inline-size: 0;
+  margin: 0;
+  color: var(--teal-dark);
+  pointer-events: none;
+}
+
+.map-point-picking .group-map-sources { display: none; }
+
+.group-map-sources summary {
+  width: fit-content;
+  min-width: 48px;
+  min-height: 48px;
+  margin-inline-start: auto;
+  padding: 0 8px;
+  align-content: center;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: white;
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.group-map-sources summary:focus-visible {
+  outline: 3px solid #f59e0b;
+  outline-offset: 2px;
+}
+
+.group-map-filter-options {
+  max-height: min(38dvh, 320px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-block: 4px;
+}
+
+.group-map-sources .group-map-filter-options p {
+  width: fit-content;
+  margin-inline-start: auto;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, .92);
+}
+
+.group-map-sources label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: fit-content;
+  max-width: 100%;
+  min-height: 48px;
+  margin-inline-start: auto;
+  padding-inline: 8px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, .92);
+  cursor: pointer;
+  overflow-wrap: anywhere;
+  pointer-events: auto;
+}
+
+.group-map-sources label input { flex: none; }
+
+.group-map-source-groups strong {
+  display: table;
+  margin-top: 8px;
+  margin-inline-start: auto;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, .92);
+}
 .service-own-point { display: grid; place-items: center; width: 18px; height: 18px; color: white; font: 700 9px/1 Arial, sans-serif; }
 @media (max-width: 520px) { .profile-point-control { right: calc(10px + env(safe-area-inset-right)); bottom: calc(52px + env(safe-area-inset-bottom)); } }
 
@@ -1062,8 +1243,16 @@ h2 {
 .group-map-mode .profile-point-menu { left: calc(12px + env(safe-area-inset-left, 0px)); right: auto; }
 .group-map-mode .profile-point-menu { max-height: min(65dvh, 480px); }
 .group-map-mode .profile-point-menu button { min-height: 48px; }
-.group-map-mode .map-menu-button { top: calc(12px + max(env(safe-area-inset-top, 0px), (var(--tg-safe-area-inset-top, 0px) + var(--tg-content-safe-area-inset-top, 0px)))); left: calc(12px + max(env(safe-area-inset-left, 0px), (var(--tg-safe-area-inset-left, 0px) + var(--tg-content-safe-area-inset-left, 0px)))); }
-.group-map-mode .profile-point-menu { top: calc(64px + max(env(safe-area-inset-top, 0px), (var(--tg-safe-area-inset-top, 0px) + var(--tg-content-safe-area-inset-top, 0px)))); left: calc(12px + max(env(safe-area-inset-left, 0px), (var(--tg-safe-area-inset-left, 0px) + var(--tg-content-safe-area-inset-left, 0px)))); }
+.group-map-mode .profile-point-control {
+  bottom: calc(52px + max(env(safe-area-inset-bottom, 0px), (var(--tg-safe-area-inset-bottom, 0px) + var(--tg-content-safe-area-inset-bottom, 0px))));
+  right: calc(12px + max(env(safe-area-inset-right, 0px), (var(--tg-safe-area-inset-right, 0px) + var(--tg-content-safe-area-inset-right, 0px))));
+}
+.group-map-mode #groupTrustArrows { min-height: 48px; }
+.group-map-mode #groupTrustArrows[aria-pressed="false"] { opacity: .65; }
+.group-trust-arrows-hidden .group-trust-line, .group-trust-arrows-hidden .group-trust-arrow { display: none; }
+.group-map-mode:has(.leaflet-popup-pane .leaflet-popup) .profile-point-menu { visibility: hidden; }
+.group-map-mode .map-menu-button { display: none; }
+.group-map-mode .profile-point-menu { top: calc(12px + max(env(safe-area-inset-top, 0px), (var(--tg-safe-area-inset-top, 0px) + var(--tg-content-safe-area-inset-top, 0px)))); left: calc(12px + max(env(safe-area-inset-left, 0px), (var(--tg-safe-area-inset-left, 0px) + var(--tg-content-safe-area-inset-left, 0px)))); }
 .group-map-mode .leaflet-bottom.leaflet-left { bottom: calc(12px + max(env(safe-area-inset-bottom, 0px), (var(--tg-safe-area-inset-bottom, 0px) + var(--tg-content-safe-area-inset-bottom, 0px)))); left: calc(12px + max(env(safe-area-inset-left, 0px), (var(--tg-safe-area-inset-left, 0px) + var(--tg-content-safe-area-inset-left, 0px)))); }
 .group-map-mode .leaflet-bottom.leaflet-right { bottom: calc(4px + max(env(safe-area-inset-bottom, 0px), (var(--tg-safe-area-inset-bottom, 0px) + var(--tg-content-safe-area-inset-bottom, 0px)))); right: calc(8px + max(env(safe-area-inset-right, 0px), (var(--tg-safe-area-inset-right, 0px) + var(--tg-content-safe-area-inset-right, 0px)))); }
 .group-map-mode .profile-point-menu a { display: flex; align-items: center; min-height: 48px; }
@@ -1071,8 +1260,8 @@ h2 {
 .group-map-mode #groupSphere iframe { position: absolute; top: max(env(safe-area-inset-top, 0px), (var(--tg-safe-area-inset-top, 0px) + var(--tg-content-safe-area-inset-top, 0px))); left: max(env(safe-area-inset-left, 0px), (var(--tg-safe-area-inset-left, 0px) + var(--tg-content-safe-area-inset-left, 0px))); width: calc(100% - max(env(safe-area-inset-left, 0px), (var(--tg-safe-area-inset-left, 0px) + var(--tg-content-safe-area-inset-left, 0px))) - max(env(safe-area-inset-right, 0px), (var(--tg-safe-area-inset-right, 0px) + var(--tg-content-safe-area-inset-right, 0px)))); height: calc(100% - max(env(safe-area-inset-top, 0px), (var(--tg-safe-area-inset-top, 0px) + var(--tg-content-safe-area-inset-top, 0px))) - max(env(safe-area-inset-bottom, 0px), (var(--tg-safe-area-inset-bottom, 0px) + var(--tg-content-safe-area-inset-bottom, 0px)))); border: 0; }
 .group-map-mode #groupSphereMenuButton, .group-map-mode #groupSphereMenu { position: absolute; z-index: 1; left: calc(12px + max(env(safe-area-inset-left, 0px), (var(--tg-safe-area-inset-left, 0px) + var(--tg-content-safe-area-inset-left, 0px)))); }
 .group-map-mode #groupSphereMenuButton { top: calc(12px + max(env(safe-area-inset-top, 0px), (var(--tg-safe-area-inset-top, 0px) + var(--tg-content-safe-area-inset-top, 0px)))); min-width: 48px; min-height: 48px; }
-.group-map-mode #groupSphereMenu:not([hidden]) { top: calc(64px + max(env(safe-area-inset-top, 0px), (var(--tg-safe-area-inset-top, 0px) + var(--tg-content-safe-area-inset-top, 0px)))); display: grid; padding: 8px; background: white; }
-.group-map-mode #groupSphereMenu button { min-height: 48px; }
+.group-map-mode #groupSphereMenu:not([hidden]) { top: calc(64px + max(env(safe-area-inset-top, 0px), (var(--tg-safe-area-inset-top, 0px) + var(--tg-content-safe-area-inset-top, 0px)))); display: grid; justify-items: start; padding: 8px; background: white; }
+.group-map-mode #groupSphereMenu button { min-height: 48px; min-width: 48px; text-align: left; }
 .group-map-mode .leaflet-popup-content .button { min-height: 48px; }
 .group-map-mode #groupSphereStatus { position: absolute; z-index: 1; top: 60%; left: 50%; transform: translateX(-50%); background: white; }
 .group-map-mode #groupLoadProgress:not([hidden]) {
@@ -1088,3 +1277,122 @@ h2 {
   text-align: center;
   pointer-events: none;
 }
+
+.group-map-mode .profile-point-menu:not([hidden]) { display: flex; flex-direction: column; gap: 6px; background: transparent; border: 0; box-shadow: none; pointer-events: none; }
+.group-map-mode .profile-point-menu :is(button, a) { pointer-events: auto; }
+.group-map-mode .profile-point-menu :is(button, a) { align-self: flex-start; width: fit-content; max-width: 100%; min-width: 48px; min-height: 48px; text-align: left; justify-content: flex-start; margin: 0; color: var(--teal-dark); background: transparent; border-color: var(--line); }
+#meetupGo {
+  position: fixed;
+  z-index: 840;
+  bottom: calc(114px + max(env(safe-area-inset-bottom, 0px), var(--tg-safe-area-inset-bottom, 0px) + var(--tg-content-safe-area-inset-bottom, 0px)));
+  right: calc(12px + max(env(safe-area-inset-right, 0px), var(--tg-safe-area-inset-right, 0px) + var(--tg-content-safe-area-inset-right, 0px)));
+  min-width: 48px;
+  min-height: 48px;
+}
+#meetupGo[hidden],
+.map-point-picking #meetupGo,
+.group-map-mode:has(#groupSphere:not([hidden])) #meetupGo { display: none; }
+#meetupResult {
+  width: min(25rem, calc(100% - 32px));
+  max-height: 65dvh;
+  overflow: auto;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow);
+}
+#meetupResult::backdrop { background: rgba(18, 27, 24, 0.36); }
+#meetupResult p { margin: 4px 0 8px; overflow-wrap: anywhere; }
+.profile-point-menu :is(.meetup-group, #meetupConsent, .meetup-places) {
+  margin: 0;
+  padding: 4px 12px;
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  overflow-wrap: anywhere;
+  pointer-events: auto;
+}
+.meetup-group select { max-width: 100%; min-height: 48px; }
+.meetup-person [role="status"]:empty { display: none; }
+#meetupResult .button,
+.meetup-places summary,
+.meetup-person .button { min-width: 48px; min-height: 48px; }
+.meetup-places summary { line-height: 48px; cursor: pointer; }
+#meetupGo:focus-visible,
+#meetupResult button:focus-visible,
+.meetup-places summary:focus-visible,
+.meetup-person button:focus-visible { outline: 3px solid var(--teal-dark); outline-offset: -3px; }
+.meetup-place { border-top: 1px solid var(--line); padding-block: 8px; }
+.meetup-person { margin-block: 6px; }
+.meetup-mark { margin-inline-end: 6px; }
+.meetup-mark[aria-pressed="true"] {
+  background: var(--surface-muted);
+  border-color: var(--teal);
+  color: var(--teal-dark);
+}
+.group-map-mode .map-pane .leaflet-control-zoom a,
+.group-map-mode #groupFit { width: 48px; height: 48px; line-height: 48px; }
+.group-map-mode #groupFit:not([hidden]) {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  border-bottom: 1px solid #ccc;
+  border-radius: 2px 2px 0 0;
+  background: white;
+  color: var(--teal-dark);
+}
+.group-map-mode .leaflet-control-zoom:has(#groupFit:not([hidden])) .leaflet-control-zoom-in { border-radius: 0; }
+.group-map-mode .group-trust-arrow span {
+  display: block;
+  color: #176b4b;
+  font: 900 24px/24px sans-serif;
+  text-align: center;
+  -webkit-text-stroke: 1px white;
+}
+.group-map-mode .profile-point-menu :is(button, a):hover { background: transparent; }
+.group-map-mode .profile-point-menu :is(button, a) span { padding: 2px 4px; background: white; }
+.group-map-mode .profile-point-menu .button.primary { color: white; border-color: var(--teal); }
+.group-map-mode .profile-point-menu .button.primary span { background: var(--teal); }
+.group-map-mode .profile-point-menu p { background: white; color: #17211d; }
+.group-map-mode .profile-point-menu .button:is([aria-pressed="true"], [aria-current="true"]),
+.group-map-mode #groupSphereMenu :is([aria-pressed="true"], [aria-current="true"]) { color: #12543d; border: 2px solid #176b4b; }
+.group-map-mode #groupSphereMenu :is([aria-pressed="true"], [aria-current="true"]) { background: #e4f3f0; }
+.group-map-mode .evening-author, .group-map-mode .evening-author .service-participant-avatar,
+.group-map-mode .evening-author .service-participant-avatar img,
+.group-map-mode .evening-author .service-participant-fallback { border-radius: 4px; }
+.group-map-mode .evening-event,
+.group-map-mode .evening-event .service-participant-avatar,
+.group-map-mode .evening-event .service-participant-avatar img,
+.group-map-mode .evening-event .service-participant-fallback { border-radius: 0; }
+.group-map-mode.evening-picking .leaflet-marker-pane,
+.group-map-mode.evening-picking .leaflet-popup-pane { display: block; }
+
+.group-map-mode .service-participant-point, .group-map-mode .evening-touch { width: 48px; height: 48px; box-sizing: border-box; }
+.group-overlap-avatars {
+  display: grid;
+  grid-template-columns: repeat(2, 18px);
+  justify-items: center;
+  gap: 1px;
+}
+.group-overlap-avatars-3 > :first-child { grid-column: span 2; }
+.group-overlap-avatars > .service-participant-avatar,
+.group-overlap-more {
+  width: 18px;
+  height: 18px;
+  font-size: 9px;
+  line-height: 1;
+}
+.group-overlap-more {
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: #176b4b;
+  color: white;
+  font-weight: 700;
+}
+.group-map-mode .evening-offer-count { position: absolute; right: -5px; bottom: -5px; padding: 1px 4px; border-radius: 8px; background: #176b4b; color: white; font-size: 12px; }

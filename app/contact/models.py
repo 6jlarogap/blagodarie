@@ -5,7 +5,7 @@ from collections import OrderedDict
 from app.utils import Misc, ServiceException
 
 from django.conf import settings
-from django.db import models, connection
+from django.db import models, connection, transaction
 from django.utils.translation import gettext_lazy as _
 from django.db.models.query_utils import Q
 from django.contrib.postgres.fields import ArrayField
@@ -1073,5 +1073,10 @@ class ApiAddOperationMixin(object):
                 from_chat_id=tg_from_chat_id,
                 message_id=tg_message_id,
             )
+
+        previous = data.get('previousstate', {})
+        if 'attitude' in previous and previous['attitude'] != data['currentstate']['attitude']:
+            from users.group_map_events import publish_map_changed
+            transaction.on_commit(lambda: publish_map_changed(user_from.pk, user_to.pk), robust=True)
 
         return data

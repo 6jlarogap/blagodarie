@@ -1,0 +1,329 @@
+import random
+from collections.abc import Mapping
+from datetime import timedelta
+from html import escape
+
+from django.conf import settings
+from django.contrib.auth.models import User
+from django.core.exceptions import ValidationError
+from django.db import transaction
+from django.db.models import Count, Q
+from django.utils import timezone
+from django.utils.crypto import constant_time_compare
+from rest_framework.exceptions import NotAuthenticated, NotFound, PermissionDenied, ValidationError as APIValidationError
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from .evening import EveningAPI
+from .models import MeetupAssignment, MeetupEvent, MeetupPersonMark, MeetupPlaceMark, Oauth, Profile, TelegramApiMixin, TgGroup
+from .service_maps import GroupMapAPI, ServiceParticipantPointAPI
+from .views import ApiAuthTelegram, RentalVisibilityMixin
+
+
+def choose_event(events, traces, marks):
+    """Choose from eligible events using the current participants' fresh traces."""
+    events = {event.pk: event for event in events}
+    blocked = set()
+    scores = {}
+    for event_id, person_id, assigned_at in traces:
+        outgoing, incoming = marks.get(person_id, ({}, {}))
+        if outgoing.get('excluded') or incoming.get('excluded'):
+            blocked.add(event_id)
+            continue
+        priority = int(bool(outgoing.get('meet'))) + int(bool(incoming.get('meet')))
+        score = (-priority, assigned_at)
+        if event_id not in scores or score < scores[event_id]:
+            scores[event_id] = score
+
+    eligible = events.keys() - blocked
+    if not eligible:
+        return None
+    ranked = eligible & scores.keys()
+    if ranked:
+        best = min(scores[event_id] for event_id in ranked)
+        eligible = {event_id for event_id in ranked if scores[event_id] == best}
+    return events[random.choice(sorted(eligible))]
+
+
+def event_data(event):
+    if event is None:
+        return None
+    return {
+        'id': event.pk,
+        'address': event.address,
+        'latitude': event.latitude,
+        'longitude': event.longitude,
+    }
+
+
+def map_event_data(event, request):
+    try:
+        photo = event.owner.profile.choose_thumb(request, put_default_avatar=True)
+    except Profile.DoesNotExist:
+        photo = ''
+    return dict(event_data(event), photo_url=photo, pending=not event.approved)
+
+
+def notify_owners(event_ids):
+    events = MeetupEvent.objects.filter(pk__in=event_ids).select_related('owner')
+    visibility = RentalVisibilityMixin()
+    telegram = TelegramApiMixin()
+    for event in events:
+        hidden_ids = visibility.rental_mistrust_owner_ids(event.owner)
+        count = MeetupAssignment.objects.filter(event=event).exclude(user_id__in=hidden_ids).count()
+        telegram.send_to_telegram(
+            'Вечерняя встреча «{}». Сейчас назначено участников: {}.'.format(escape(event.address), count),
+            user=event.owner,
+        )
+
+
+class MeetupsAPI(RentalVisibilityMixin, APIView):
+    http_method_names = ('get', 'post', 'head', 'options')
+    permission_classes = ()
+
+    def actor(self, request):
+        if request.user.is_authenticated:
+            return request.user
+        token = request.data.get('tg_token')
+        expected = settings.TELEGRAM_BOT_TOKEN
+        if request.method != 'POST' or not expected or not isinstance(token, str) or not constant_time_compare(token, expected):
+            raise NotAuthenticated()
+        try:
+            return User.objects.get(profile__uuid=request.data.get('user_uuid'), is_active=True)
+        except (User.DoesNotExist, ValidationError):
+            raise NotAuthenticated()
+
+    def get(self, request):
+        actor = self.actor(request)
+        if request.query_params.get('groups') == '1':
+            memberships = Oauth.objects.filter(user=actor, provider=Oauth.PROVIDER_TELEGRAM)
+            groups = TgGroup.objects.filter(pk__in=memberships.values('groups'), type__in=('group', 'supergroup'))
+            return Response({'groups': [
+                {'chat_id': str(chat_id), 'title': title}
+                for chat_id, title in groups.order_by('title', 'pk').values_list('chat_id', 'title')
+            ]})
+        if 'target_uuid' in request.query_params:
+            return self.person(actor, request.query_params)
+        action = 'mine' if request.query_params.get('action') == 'mine' else 'state'
+        return self.group_action(request, actor, action, request.query_params)
+
+    def post(self, request):
+        data = request.data
+        if not isinstance(data, Mapping):
+            raise APIValidationError('Expected an object.')
+        actor = self.actor(request)
+        action = data.get('action')
+        if action == 'assignment':
+            profiles = GroupMapAPI().map_data(
+                request, actor, {'scope': 'custom', 'sources': 'mine,personal'}, profiles_only=True, members_only=True,
+            )
+            events = MeetupEvent.objects.filter(owner_id__in=profiles.values('user_id'), approved=True)
+            current = self.current_assignment(actor, events)
+            return Response({'assignment': event_data(current.event if current else None)})
+        if action in ('person', 'person_state'):
+            return self.person(actor, data, write=action == 'person')
+        return self.group_action(request, actor, action, data)
+
+    def group_action(self, request, actor, action, data):
+        if action == 'go' and data.get('participate') is not True:
+            raise APIValidationError('Explicit participation is required.')
+        if action == 'create' and not request.user.is_authenticated:
+            raise NotAuthenticated()
+        if action in ('state', 'go', 'place', 'create'):
+            if data.get('scope') == 'all':
+                data = dict(data.items(), scope='custom', sources='', group_ids='')
+            elif data.get('scope') == 'custom' and isinstance(data.get('sources', ''), str):
+                sources = ','.join(source for source in data.get('sources', '').split(',') if source and source != 'all')
+                data = dict(data.items(), sources=sources)
+            profiles = GroupMapAPI().map_data(request, actor, data, profiles_only=True, members_only=True)
+            if isinstance(profiles, Response):
+                return profiles
+            if action == 'create':
+                return self.create(request, actor, data)
+            if data.get('scope') == 'custom' and not (data.get('sources') or data.get('group_ids')):
+                profiles = profiles.none()
+            return self.public_action(request, actor, action, data, MeetupEvent.objects.filter(
+                owner_id__in=profiles.values('user_id'),
+            ))
+        if action == 'mine':
+            hidden_ids = self.rental_mistrust_owner_ids(actor)
+            owned = MeetupEvent.objects.filter(owner=actor).annotate(
+                count=Count('meetupassignment', filter=~Q(meetupassignment__user_id__in=hidden_ids)),
+            )
+            return Response({'events': list(owned.order_by('pk').values('id', 'address', 'approved', 'enabled', 'count'))})
+        if action == 'submit':
+            return self.submit(actor, data)
+        if action in ('toggle', 'review', 'approve'):
+            group = None
+            if action != 'toggle':
+                group, error = EveningAPI().group(request, user=actor)
+                if error is not None:
+                    return error
+            return self.event_action(group, actor, action, data)
+        raise APIValidationError('Invalid action.')
+
+    @staticmethod
+    def event_id(data):
+        event_id = str(data.get('event_id', ''))
+        if not event_id.isascii() or not event_id.isdecimal() or len(event_id) > 19 or not 0 < int(event_id) < 2**63:
+            raise APIValidationError('Invalid event_id.')
+        return int(event_id)
+
+    def public_action(self, request, actor, action, data, events):
+        events = events.filter(approved=True)
+        if action == 'place':
+            if 'scope' in data:
+                events = events.filter(enabled=True)
+            event = events.filter(pk=self.event_id(data)).first()
+            if not event:
+                raise NotFound()
+            mark, _ = MeetupPlaceMark.objects.update_or_create(
+                user=actor, event=event, defaults=self.mark(data, ('liked', 'excluded')),
+            )
+            return Response({'liked': mark.liked, 'excluded': mark.excluded})
+        if action == 'go':
+            return self.go(actor, events)
+        return self.state(request, actor, events)
+
+    @staticmethod
+    def current_assignment(actor, events):
+        return MeetupAssignment.objects.filter(user=actor, event__in=events).select_related(
+            'event',
+        ).order_by('-assigned_at', '-pk').first()
+
+    def state(self, request, actor, events):
+        current = self.current_assignment(actor, events)
+        events = MeetupEvent.objects.filter(enabled=True).filter(
+            Q(pk__in=events.values('pk')) | Q(owner=actor, approved=False),
+        ).select_related('owner__profile').order_by('pk')
+        marks = {mark.event_id: mark for mark in MeetupPlaceMark.objects.filter(user=actor, event__in=events)}
+        return Response({
+            'events': [
+                dict(map_event_data(event, request), liked=bool(event.pk in marks and marks[event.pk].liked),
+                     excluded=bool(event.pk in marks and marks[event.pk].excluded))
+                for event in events
+            ],
+            'assignment': event_data(current.event if current else None),
+        })
+
+    @staticmethod
+    def mark(data, allowed):
+        field, value = data.get('mark'), data.get('value')
+        if field not in allowed or type(value) is not bool:
+            raise APIValidationError('Invalid mark or value.')
+        return {field: value}
+
+    def person(self, actor, data, write=False):
+        try:
+            target = User.objects.filter(
+                is_active=True, profile__owner__isnull=True, profile__uuid=data.get('target_uuid'),
+            ).exclude(pk=actor.pk).first()
+        except ValidationError:
+            target = None
+        if not target or target.pk in self.rental_mistrust_owner_ids(actor):
+            raise NotFound()
+        if write:
+            defaults = self.mark(data, ('meet', 'excluded'))
+            mark, _ = MeetupPersonMark.objects.update_or_create(user=actor, target=target, defaults=defaults)
+        else:
+            mark = MeetupPersonMark.objects.filter(user=actor, target=target).first()
+        return Response({'meet': bool(mark and mark.meet), 'excluded': bool(mark and mark.excluded)})
+
+    @staticmethod
+    def create(request, actor, data):
+        coordinates = ServiceParticipantPointAPI.coordinates(data)
+        if coordinates is None:
+            raise APIValidationError('Invalid coordinates.')
+        latitude, longitude = coordinates
+        address = f'{latitude:.6f}, {longitude:.6f}'
+        with transaction.atomic():
+            User.objects.select_for_update().get(pk=actor.pk)
+            event, _ = MeetupEvent.objects.get_or_create(
+                owner=actor, address=address, latitude=latitude, longitude=longitude,
+                approved=False, enabled=True,
+            )
+        return Response({
+            'event': dict(map_event_data(event, request), liked=False, excluded=False),
+        }, status=201)
+
+    @staticmethod
+    def submit(actor, data):
+        address = data.get('address')
+        coordinates = ServiceParticipantPointAPI.coordinates(data)
+        if not isinstance(address, str) or not 1 <= len(address.strip()) <= 255 or coordinates is None:
+            raise APIValidationError('Invalid address or coordinates.')
+        event = MeetupEvent.objects.create(owner=actor, address=address.strip(),
+                                           latitude=coordinates[0], longitude=coordinates[1])
+        memberships = Oauth.objects.filter(user=actor, provider=Oauth.PROVIDER_TELEGRAM)
+        review_chat_id = TgGroup.objects.filter(
+            pk__in=memberships.values('groups'), type__in=('group', 'supergroup'),
+        ).order_by('pk').values_list('chat_id', flat=True).first()
+        return Response({'id': event.pk, 'review_chat_id': str(review_chat_id) if review_chat_id is not None else None},
+                        status=201)
+
+    def event_action(self, group, actor, action, data):
+        events = MeetupEvent.objects.filter(pk=self.event_id(data))
+        if action in ('review', 'approve'):
+            oauth = Oauth.objects.filter(user=actor, provider=Oauth.PROVIDER_TELEGRAM).first()
+            if not oauth or not ApiAuthTelegram.record_group_membership(oauth, group.chat_id, moderator=True):
+                raise PermissionDenied()
+            shared_group_owners = Oauth.objects.filter(
+                provider=Oauth.PROVIDER_TELEGRAM, groups=group,
+            ).values('user_id')
+            events = events.filter(Q(group=group) | Q(group__isnull=True, owner_id__in=shared_group_owners))
+            event = events.values('id', 'address', 'approved', 'enabled').first()
+            if not event:
+                raise NotFound()
+            if action == 'review':
+                return Response(event)
+            events.filter(approved=False).update(approved=True, enabled=True)
+            return Response({'approved': True})
+        value = data.get('value')
+        if type(value) is not bool:
+            raise APIValidationError('Invalid value.')
+        if not events.filter(owner=actor, approved=True).update(enabled=value):
+            raise NotFound()
+        return Response({'enabled': value})
+
+    @transaction.atomic
+    def go(self, actor, events):
+        # Serialize retries for the actor, and matching within each publication group.
+        User.objects.select_for_update().get(pk=actor.pk)
+        current = self.current_assignment(actor, events)
+        candidates = events.filter(
+            enabled=True, meetupplacemark__user=actor,
+            meetupplacemark__liked=True, meetupplacemark__excluded=False,
+        ).exclude(pk=current.event_id if current else None)
+        groups = TgGroup.objects.filter(
+            Q(pk__in=candidates.values('group_id')) | Q(pk=current.group_id if current else None),
+        )
+        list(groups.order_by('pk').select_for_update().values_list('pk', flat=True))
+        candidates = list(candidates.order_by('pk').select_for_update(of=('self',)))
+        now = timezone.now()
+        hidden_ids = self.rental_mistrust_owner_ids(actor)
+        traces = list(MeetupAssignment.objects.filter(
+            event__in=candidates, assigned_at__gt=now - timedelta(hours=4),
+        ).exclude(Q(user=actor) | Q(user_id__in=hidden_ids)).values_list('event_id', 'user_id', 'assigned_at'))
+        people = {person_id for _, person_id, _ in traces}
+        marks = {}
+        for mark in MeetupPersonMark.objects.filter(
+            Q(user=actor, target_id__in=people) | Q(target=actor, user_id__in=people),
+        ).values('user_id', 'target_id', 'meet', 'excluded'):
+            outgoing = mark['user_id'] == actor.pk
+            person_id = mark['target_id'] if outgoing else mark['user_id']
+            marks.setdefault(person_id, [{}, {}])[0 if outgoing else 1] = mark
+        event = choose_event(candidates, traces, marks)
+        if event is None:
+            return Response({'status': 'no_match', 'assignment': event_data(current.event if current else None)})
+
+        old_assignment = MeetupAssignment.objects.filter(group_id=event.group_id, user=actor).first()
+        affected = {event.pk}
+        if old_assignment:
+            affected.add(old_assignment.event_id)
+        if current and current.group_id != event.group_id:
+            affected.add(current.event_id)
+            current.delete()
+        MeetupAssignment.objects.update_or_create(group_id=event.group_id, user=actor,
+                                                 defaults={'event': event, 'assigned_at': now})
+        transaction.on_commit(lambda: notify_owners(affected), robust=True)
+        return Response({'status': 'assigned', 'assignment': event_data(event)})

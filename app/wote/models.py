@@ -2,6 +2,7 @@ from django.db import models
 from django.conf import settings
 
 from app.models import BaseModelInsertUpdateTimestamp, BaseModelInsertTimestamp
+from .live_models import LiveVote, LiveVoteEvent  # noqa: F401
 
 
 class Video(BaseModelInsertTimestamp):

@@ -7,6 +7,7 @@
 
 import re, redis
 from urllib.parse import urlparse
+from uuid import UUID
 
 from aiogram import Router, F, html
 from aiogram.types import Message, CallbackQuery, ContentType,  \
@@ -115,6 +116,36 @@ async def _reply_vpn_profile(message, response):
             chat_id=message.from_user.id,
             photo=BufferedInputFile(bytes_io.getvalue(), filename=bytes_io.name),
         )
+
+
+async def _cmd_vpn_openflux(message):
+    if message.chat.type != ChatType.PRIVATE:
+        return
+    owner_id = settings.OPENFLUX_OWNER_ID
+    if not isinstance(owner_id, int) or isinstance(owner_id, bool) or owner_id <= 0:
+        await message.reply('Этот профиль недоступен.')
+        return
+    if message.from_user.id != owner_id:
+        await message.reply('Этот профиль недоступен.')
+        return
+    labels = ('OpenFlux — настройка (CAPTCHA)', 'OpenFlux — Yandex-only')
+    path = settings.OPENFLUX_PROFILE_PATH
+    label = settings.OPENFLUX_PROFILE_LABEL
+    try:
+        if not path or label not in labels:
+            raise ValueError
+        with open(path, 'r', encoding='ascii') as profile_file:
+            contents = profile_file.read(1002)
+        uri = contents.strip()
+        if len(contents) == 1002 or len(uri) > 1000 or not re.fullmatch(r'openflux://v1/[A-Za-z0-9_-]+={0,2}', uri):
+            raise ValueError
+    except (OSError, UnicodeError, ValueError):
+        await message.reply('Профиль OpenFlux пока недоступен.')
+        return
+    try:
+        await _reply_vpn_profile(message, {'profile': {'config_uri': uri, 'label': label}})
+    except Exception:
+        await message.reply('Профиль OpenFlux пока недоступен.')
 
 
 def _format_vpn_money(value, currency):
@@ -340,6 +371,35 @@ async def cmd_meet(message: Message, state: FSMContext, profile=None):
         await message.reply(Misc.MSG_ERROR_API)
 
 
+@router.message(F.chat.type == ChatType.PRIVATE, StateFilter(None), Command("videovote"))
+async def cmd_video_vote(message: Message, state: FSMContext = None):
+    status, event = await Misc.api_request(
+        path='/api/video-vote/events/', method='post',
+        json={'tg_token': settings.TOKEN, 'host_telegram_id': message.from_user.id},
+    )
+    if status not in (200, 201) or not isinstance(event, dict):
+        await message.answer(Misc.MSG_ERROR_API)
+        return
+    try:
+        event_id = UUID(str(event['public_id']))
+    except (KeyError, ValueError):
+        await message.answer(Misc.MSG_ERROR_API)
+        return
+
+    share_url = f'https://t.me/{bot_data.username}?startapp=v_{event_id.hex}'
+    keyboard = InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text='Открыть пульт', url=share_url)
+    ]])
+    caption = (
+        'Покажите QR слушателям или перешлите им ссылку. '
+        'Когда начнёте выступление, нажмите «Начать» в своём пульте.\n\n' + share_url
+    )
+    qr = await Misc.get_qrcode({'username': 'videovote'}, share_url)
+    await message.answer_photo(
+        BufferedInputFile(qr.getvalue(), filename=qr.name), caption=caption, reply_markup=keyboard,
+    )
+
+
 @router.message(
     F.text,
     F.chat.type.in_((ChatType.PRIVATE,)),
@@ -437,6 +497,9 @@ async def cmd_feedback(message: Message, state: FSMContext):
     Command(re.compile('^vpn$', flags=re.I)),
 )
 async def cmd_vpn(message: Message, state: FSMContext):
+    if _command_tail(message.text) == 'openflux':
+        await _cmd_vpn_openflux(message)
+        return
     logging.debug(f"Executing cmd_vpn command - User: {message.from_user.username} (ID: {message.from_user.id}), Message: {message.text}")
     profile = await _vpn_sender_profile(message)
     if not profile:
@@ -1169,6 +1232,7 @@ commands_dict = {
     'fresh': cmd_fresh,
     'my_usage': cmd_my_usage,
     'vpn_dashboard': cmd_vpn_dashboard,
+    'videovote': cmd_video_vote,
     'connect_friend': cmd_connect_friend,
     'getowned': cmd_getowned,
     'offer': cmd_offer,

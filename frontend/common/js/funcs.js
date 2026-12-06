@@ -97,19 +97,35 @@
 
   function route_main_mini_app_start_param(webApp) {
     var params = new URLSearchParams(window.location.search);
+    if (window.location.pathname === '/' && params.get('public_map') === '1') return false;
     var startParam = params.get('tgWebAppStartParam') || params.get('startapp') || '';
     if (!startParam && webApp && webApp.initDataUnsafe) {
       startParam = webApp.initDataUnsafe.start_param || '';
     }
     var match = /^([mg])_(-?\d{1,20})$/.exec(startParam);
-    if (!match) return false;
+    var groupCard = /^p_[1-9]\d{0,18}(?:_[a-f0-9]{32})?$/.test(startParam);
+    if (!match && !groupCard) {
+      if (startParam || window.location.pathname !== '/' || !webApp || !webApp.initData) return false;
+      var root = typeof document !== 'undefined' && document.documentElement;
+      if (!root || !root.dataset || root.dataset.participantMapRoot !== '1') return false;
+      var participantMap = new URL('/offer/', window.location.origin);
+      participantMap.searchParams.set('participant_map', '1');
+      participantMap.searchParams.set('mini_app', '1');
+      if (params.get('keep_user_data') === 'on') participantMap.searchParams.set('keep_user_data', 'on');
+      participantMap.hash = window.location.hash;
+      window.location.replace(participantMap.toString());
+      return true;
+    }
     var domainHost = /(^|\.)doverabot\.ru$/i.test(window.location.hostname);
-    var target = new URL(match[1] === 'm'
+    var isMap = groupCard || match[1] === 'm';
+    var routeKey = groupCard ? 'group_card' : (isMap ? 'chat_id' : 'tgr');
+    var routeValue = groupCard ? '1' : match[2];
+    var target = new URL(isMap
       ? (domainHost ? 'https://doverabot.ru/offer/' : '/offer/')
       : (domainHost ? 'https://doverabot.ru/graph/' : '/graph/'), window.location.origin);
     if (window.location.origin === target.origin && window.location.pathname === target.pathname &&
-        params.get(match[1] === 'm' ? 'chat_id' : 'tgr') === match[2]) return false;
-    target.searchParams.set(match[1] === 'm' ? 'chat_id' : 'tgr', match[2]);
+        params.get(routeKey) === routeValue) return false;
+    target.searchParams.set(routeKey, routeValue);
     target.searchParams.set('mini_app', '1');
     target.hash = window.location.hash;
     window.location.replace(target.toString());
@@ -155,9 +171,19 @@
       auth_result = 'response';
       if (!response.ok) {
         var status = Number(response.status);
-        set_telegram_web_app_auth_error(
-          status >= 100 && status <= 599 ? 'auth_http_' + status : 'auth_http_error'
-        );
+        var errorCode = status >= 100 && status <= 599 ? 'auth_http_' + status : 'auth_http_error';
+        if (status === 400) {
+          try {
+            var error = await response.json();
+            if (error && typeof error.message === 'string') {
+              if (error.message === 'Неверный запрос') errorCode = 'auth_invalid';
+              else if (error.message === 'Неверный запрос, данные не прошли проверку на hash') errorCode = 'auth_hash_invalid';
+              else if (error.message === 'Неверный запрос, данные авторизации устарели') errorCode = 'auth_expired';
+              else if (error.message === 'В системе не определен TELEGRAM_BOT_TOKEN') errorCode = 'auth_configuration';
+            }
+          } catch (e) {}
+        }
+        set_telegram_web_app_auth_error(errorCode);
         return null;
       }
       telegram_auth_stage = 'body';
@@ -166,7 +192,9 @@
         set_telegram_web_app_auth_error('auth_response_invalid');
         return null;
       }
-      store_auth_data(data);
+      var sessionData = { ...data };
+      delete sessionData.group_map_guest;
+      store_auth_data(sessionData);
       auth_result = 'complete';
       return data;
     } catch (e) {
@@ -240,7 +268,8 @@
     return authdata_token_pending ? 'redeem' : telegram_auth_stage;
   };
 
-  window.check_auth = async function check_auth(required) {
+  window.check_auth = async function check_auth(required, freshTelegram) {
+    if (freshTelegram) return telegram_web_app_auth_promise;
     var redeemedAuthData = await window.redeem_authdata_token();
     if (redeemedAuthData) return redeemedAuthData;
 

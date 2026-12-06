@@ -3,6 +3,8 @@
 # Константы, функции и т.п., применяемые в handler_*/py
 
 import base64, re, datetime, time, copy, redis, math
+import hmac
+from collections import Counter
 from urllib.parse import urlencode, quote
 from uuid import UUID
 import qrcode
@@ -17,7 +19,7 @@ from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, BufferedIn
 from aiogram.types.web_app_info import WebAppInfo
 from aiogram.types.input_media_photo import InputMediaPhoto
 from aiogram.enums import ChatType
-from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramNetworkError
+from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramNetworkError, TelegramRetryAfter
 from aiogram.fsm.state import StatesGroup, State
 
 import aiohttp
@@ -1404,6 +1406,12 @@ class Misc(object):
                     trust_buttons = (inline_btn_acq, inline_btn_trust, inline_btn_nullify_attitude, )
                 buttons.append(tuple(filter(None, trust_buttons)))
 
+            if is_person and not is_owned_account:
+                buttons.append([InlineKeyboardButton(
+                    text='Встретить / Исключить',
+                    url=f'https://t.me/{bot_data.username}?start=eveningperson_{profile["uuid"]}',
+                )])
+
             dict_reply.update(operation=OperationType.THANK)
             inline_btn_thank = InlineKeyboardButton(
                 text='Благодарить',
@@ -1997,7 +2005,26 @@ class Misc(object):
         return None
 
     @classmethod
-    async def make_pin_group_message(cls, chat):
+    def group_map_card(cls, group_id):
+        if group_id is None:
+            raise ValueError('Group ID is required for a map card')
+        text = (
+            'Мир вашему дому, Салам, Шалом, Намастэ!\n'
+            '. Нажмите кнопку Карта - откроется карта.\n'
+            '. Установите свою точку на карте и смотрите где другие участники!\n'
+            '. Выберите «Ивенты», отметьте понравившиеся места и нажмите «Пойти».\n'
+            '. Доверия участников можно смотреть и ставить на Сфере доверия.\n'
+            '. Посмотреть доверия любого пользователя телеграма - перешлите его сообщение @doverabot.'
+        )
+        origin = f'p_{group_id}'
+        signature = hmac.digest(settings.TOKEN.encode(), origin.encode('ascii'), 'sha256').hex()[:32]
+        button = InlineKeyboardButton(
+            text='Карта', url=f'https://t.me/{bot_data.username.lower()}/miniapp?startapp={origin}_{signature}',
+        )
+        return text, InlineKeyboardMarkup(inline_keyboard=[[button]])
+
+    @classmethod
+    async def make_pin_group_message(cls, chat, group_id=None):
         """
         Сделать сообщение для последующего закрепления с группе/канале
 
@@ -2006,6 +2033,8 @@ class Misc(object):
 
         Возвращает текст и разметку сообщения
         """
+        if chat.type in (ChatType.GROUP, ChatType.SUPERGROUP):
+            return cls.group_map_card(group_id)
         text = await cls.chat_pin_message_text()
         if text:
             text = text.replace('$BOT_USERNAME$', bot_data.username)
@@ -2016,18 +2045,6 @@ class Misc(object):
             text = text.replace('$CHAT_LINK', chat_link)
         else:
             text = '@' + bot_data.username
-        if chat.type in (ChatType.GROUP, ChatType.SUPERGROUP):
-            text = (
-                'Мир вашему дому!\n'
-                'Эта группа входит в пространство доверия.\n'
-                'Нажмите на кнопку Доверие - поставьте свою точку на открывшейся карте, '
-                'и поставьте доверия вашим знакомым! Берегите честь смолоду!\n'
-                '@doverabot'
-            )
-            button = InlineKeyboardButton(
-                text='Доверие', url=cls.make_main_mini_app_url('map', chat_id=chat.id),
-            )
-            return text, InlineKeyboardMarkup(inline_keyboard=[[button]])
         inline_btn_map = cls.make_group_launch_button(
             text='Карта',
             mode='map',
@@ -2050,7 +2067,152 @@ class Misc(object):
         return text, reply_markup
 
     @classmethod
-    async def send_pin_group_message(cls, chat):
+    async def refresh_group_cards(cls):
+        async def telegram_call(method, *, edit=False, **kwargs):
+            for attempt in range(3):
+                try:
+                    return await method(**kwargs), None
+                except TelegramRetryAfter as exc:
+                    if attempt == 2:
+                        return None, 'rate_limited'
+                    await asyncio.sleep(exc.retry_after)
+                except TelegramNetworkError:
+                    if attempt == 2:
+                        return None, 'network_error'
+                    await asyncio.sleep(2 ** attempt)
+                except (TelegramBadRequest, TelegramForbiddenError) as exc:
+                    message = str(exc).lower()
+                    if edit and 'message is not modified' in message:
+                        return None, 'current'
+                    if edit and 'message to edit not found' in message:
+                        return None, 'missing_message'
+                    if any(part in message for part in (
+                        'chat not found', 'bot was kicked', 'bot is not a member', 'group chat was deleted',
+                    )):
+                        return None, 'chat_unavailable'
+                    if "message can't be edited" in message or 'message can not be edited' in message:
+                        return None, 'edit_denied'
+                    if 'not enough rights' in message:
+                        return None, 'permission_denied'
+                    return None, 'forbidden' if isinstance(exc, TelegramForbiddenError) else 'bad_request'
+
+        def report(group_pk, result, detail):
+            identity = group_pk if type(group_pk) is int and group_pk > 0 else 'missing'
+            print(f'Saved group card: pk={identity} result={result} detail={detail}', flush=True)
+
+        after = 0
+        changed = unchanged = recovered = 0
+        failures = Counter()
+        while True:
+            status, cards = await cls.api_request(
+                path='/api/bot/group', method='post',
+                json={'tg_token': settings.TOKEN, 'pin_cards_after': after},
+            )
+            if status != 200 or not isinstance(cards, list):
+                logging.error('Could not load saved group cards after %s (status %s)', after, status)
+                print(f'Saved group cards: list unavailable (HTTP {status})', flush=True)
+                if status is None or status >= 500:
+                    await asyncio.sleep(30)
+                    continue
+                return
+            if not cards:
+                break
+            for card in cards:
+                text, markup = cls.group_map_card(card['pk'])
+                chat_id, message_id = card['chat_id'], card['pin_message_id']
+                detail = 'saved'
+                _, reason = await telegram_call(
+                    bot.edit_message_text, edit=True, chat_id=chat_id, message_id=message_id,
+                    text=text, reply_markup=markup,
+                )
+                if reason == 'missing_message':
+                    chat, chat_error = await telegram_call(bot.get_chat, chat_id=chat_id)
+                    if chat_error:
+                        failures[chat_error] += 1
+                        report(card.get('pk'), 'failed', chat_error)
+                        continue
+                    pinned = getattr(chat, 'pinned_message', None)
+                    pin_id = getattr(pinned, 'message_id', None)
+                    if not pinned or pin_id == message_id:
+                        failures['missing_message'] += 1
+                        report(card.get('pk'), 'failed', 'missing_message')
+                        continue
+                    if (not isinstance(pin_id, int) or pin_id <= 0
+                            or not cls.is_recoverable_group_card(card, chat, pinned, text, markup)):
+                        failures['unverified_pin'] += 1
+                        report(card.get('pk'), 'failed', 'unverified_pin')
+                        continue
+                    _, reason = await telegram_call(
+                        bot.edit_message_text, edit=True, chat_id=chat_id, message_id=pin_id,
+                        text=text, reply_markup=markup,
+                    )
+                    if reason in (None, 'current'):
+                        status, _ = await TgGroup.put(
+                            old_chat_id=chat_id, chat_id=chat_id, title=getattr(chat, 'title', None), type_=chat.type,
+                            pin_message_id=pin_id, username=getattr(chat, 'username', None),
+                        )
+                        if status != 200:
+                            failures['pin_id_write_failed'] += 1
+                            report(card.get('pk'), 'updated' if reason is None else 'current',
+                                   'pin_id_write_failed')
+                            continue
+                        recovered += 1
+                        detail = 'recovered'
+                if reason is None:
+                    changed += 1
+                    report(card.get('pk'), 'updated', detail)
+                elif reason == 'current':
+                    unchanged += 1
+                    report(card.get('pk'), 'current', detail)
+                else:
+                    failures[reason] += 1
+                    report(card.get('pk'), 'failed', reason)
+            after = cards[-1]['pk']
+        reasons = ', '.join(f'{reason}={count}' for reason, count in sorted(failures.items())) or 'none'
+        print(
+            f'Saved group cards: {changed} updated, {unchanged} current, {sum(failures.values())} failed'
+            f'; {recovered} recovered; reasons: {reasons}',
+            flush=True,
+        )
+
+    @classmethod
+    def is_recoverable_group_card(cls, card, chat, pinned, text, markup):
+        if (getattr(chat, 'id', None) != card['chat_id']
+                or getattr(chat, 'type', None) not in (ChatType.GROUP, ChatType.SUPERGROUP)
+                or getattr(getattr(pinned, 'chat', None), 'id', None) != card['chat_id']
+                or getattr(getattr(pinned, 'from_user', None), 'id', None) != bot_data.id
+                or getattr(pinned, 'sender_chat', None)
+                or getattr(pinned, 'forward_origin', None) or getattr(pinned, 'forward_date', None)):
+            return False
+        rows = getattr(getattr(pinned, 'reply_markup', None), 'inline_keyboard', None)
+        if not rows or len(rows[0]) != 1:
+            return False
+        button = rows[0][0]
+        label = getattr(button, 'text', None)
+        url = getattr(button, 'url', None)
+        current_button = markup.inline_keyboard[0][0]
+        current_url = current_button.url
+        pin_text = getattr(pinned, 'text', None)
+        if len(rows) == 1 and url == current_url and label == current_button.text and pin_text == text:
+            return True
+        if label != 'Доверие':
+            return False
+        legacy_text = text.replace('. Нажмите кнопку Карта - откроется карта.',
+                                   '. Нажмите кнопку Доверие - откроется карта.', 1)
+        if len(rows) == 1 and url == current_url and pin_text == legacy_text:
+            return True
+        legacy_body = legacy_text.partition('\n')[2]
+        old_text = 'Мир - вашему дому!\n' + legacy_body
+        if url in (current_url, current_url.rsplit('_', 1)[0]):
+            previous_text = 'Мир вашему дому, Шалом, Салам, Намастэ!\n' + legacy_body
+            return (pin_text in (previous_text, old_text) and len(rows) == 2 and len(rows[1]) == 1
+                    and getattr(rows[1][0], 'text', None) == 'Привязать карту здесь'
+                    and getattr(rows[1][0], 'callback_data', None) == 'group_map_bind')
+        return (url == cls.make_main_mini_app_url('map', chat_id=chat.id)
+                and pin_text == old_text and len(rows) == 1)
+
+    @classmethod
+    async def send_pin_group_message(cls, chat, group_id=None):
         """
         Отправить сообщение для последующего закрепления с группе/канале
 
@@ -2065,7 +2227,7 @@ class Misc(object):
         Возможно ли переход супергруппа -> группа? Не изестно, но учитываем
         возможность. Для канала изменение ид не замечено.
         """
-        text, reply_markup = await cls.make_pin_group_message(chat)
+        text, reply_markup = await cls.make_pin_group_message(chat, group_id=group_id)
         try:
             messsage_for_pin = await bot.send_message(
                 chat_id=chat.id,

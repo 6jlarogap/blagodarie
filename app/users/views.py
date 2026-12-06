@@ -1,8 +1,10 @@
 import os, re, hmac, hashlib, json, time, datetime, copy, string, random
+import logging
 from io import BytesIO
 from decimal import Decimal, InvalidOperation
 import redis, html
 from uuid import uuid4, UUID
+import http.client
 import urllib.request, urllib.error, urllib.parse
 from urllib.parse import urlparse
 
@@ -34,6 +36,7 @@ from app.utils import ServiceException, SkipException, FrontendMixin, FromToCoun
 from app.models import UnclearDate, PhotoModel, GenderMixin
 
 from django.contrib.auth.models import User
+from users.group_map_events import publish_map_changed
 from users.models import Oauth, CreateUserMixin, IncognitoUser, Profile, TgGroup, \
     TempToken, UuidMixin, TelegramApiMixin, \
     TgPoll, TgPollAnswer, Offer, OfferAnswer, TgDesc, \
@@ -520,7 +523,87 @@ class ApiAuthTelegram(CreateUserMixin, TelegramApiMixin, FrontendMixin, ApiToken
         }
         result['id'] = str(telegram_user['id'])
         result['auth_date'] = str(auth_date)
+        start_param = values.get('start_param', '')
+        match = re.fullmatch(r'([mg])_(-[1-9][0-9]{0,15})', start_param)
+        origin = re.fullmatch(r'(p_([1-9][0-9]{0,18}))(?:_([a-f0-9]{32}))?', start_param)
+        if values.get('chat_type') in ('group', 'supergroup'):
+            self.launch_chat_type = values.get('chat_type')
+            self.launch_chat_instance = values.get('chat_instance')
+        if match:
+            self.launch_group_id = int(match[2])
+            self.launch_group_map = match[1] == 'm'
+        elif origin and int(origin[2]) < 2 ** 63:
+            self.launch_group_pk = int(origin[2])
+            self.launch_group_map = True
+            if origin[3]:
+                digest = hmac.new(settings.TELEGRAM_BOT_TOKEN.encode(), origin[1].encode(), hashlib.sha256)
+                self.launch_signed_origin = hmac.compare_digest(digest.hexdigest()[:32], origin[3])
         return result
+
+    @classmethod
+    def record_group_membership(cls, oauth, group_id, verify=False, moderator=False):
+        group = TgGroup.objects.filter(chat_id=group_id).first()
+        if (not settings.TELEGRAM_BOT_TOKEN or group is None
+                or (not (verify or moderator) and oauth.groups.filter(pk=group.pk).exists())):
+            return
+        try:
+            uid = int(oauth.uid)
+        except (TypeError, ValueError):
+            return
+        url = '%s/bot%s/getChatMember' % (cls.API_TELEGRAM, settings.TELEGRAM_BOT_TOKEN)
+        data = urllib.parse.urlencode({'chat_id': group_id, 'user_id': uid}).encode()
+        proxy = getattr(settings, 'TELEGRAM_API_PROXY', None)
+        opener = (urllib.request.build_opener(urllib.request.ProxyHandler({'https': proxy}))
+                  if proxy else urllib.request.build_opener())
+        try:
+            with opener.open(url, data=data, timeout=3) as response:
+                payload = json.load(response)
+        except (OSError, ValueError, http.client.HTTPException):
+            return
+        if not isinstance(payload, dict) or payload.get('ok') is not True:
+            return
+        member = payload.get('result')
+        if not isinstance(member, dict) or not isinstance(member.get('user'), dict):
+            return
+        if member['user'].get('id') != uid:
+            return
+        status = member.get('status')
+        if status in ('member', 'administrator', 'creator') or (
+            status == 'restricted' and member.get('is_member') is True
+        ):
+            oauth.groups.add(group)
+            return not moderator or status in ('administrator', 'creator')
+        if status in ('left', 'kicked') or (
+            status == 'restricted' and member.get('is_member') is False
+        ):
+            oauth.groups.remove(group)
+            return False
+
+    def record_launch_membership(self, oauth):
+        group_id = getattr(self, 'launch_group_id', None)
+        group_map = getattr(self, 'launch_group_map', False)
+        origin_pk = getattr(self, 'launch_group_pk', None)
+        in_group = getattr(self, 'launch_chat_type', None) in ('group', 'supergroup')
+        instance = getattr(self, 'launch_chat_instance', None)
+        destination = TgGroup.for_chat_instance(instance) if instance else None
+        if destination is not None:
+            group_id = destination.chat_id
+        elif origin_pk is not None:
+            group_id = TgGroup.objects.filter(
+                pk=origin_pk, type__in=('group', 'supergroup'),
+            ).values_list('chat_id', flat=True).first()
+        if group_id is not None:
+            membership = self.record_group_membership(oauth, group_id, verify=group_map or bool(instance))
+            if membership is True and (destination is not None or (group_map and (in_group or origin_pk is not None))):
+                self.group_map_source = str(group_id)
+        fallback_pk = origin_pk if (destination is None and group_id is not None
+                                    and getattr(self, 'launch_signed_origin', False)) else None
+        if instance or fallback_pk is not None:
+            from .group_chat_instances import record_visit
+
+            self.group_map_instance = record_visit(
+                instance, oauth.user_id, fallback_pk, getattr(self, 'group_map_source', None),
+            )
 
     def pop_request_key(self, rd, key):
         try:
@@ -567,7 +650,18 @@ class ApiAuthTelegram(CreateUserMixin, TelegramApiMixin, FrontendMixin, ApiToken
         rd = self.copy_request_data(request)
         raw_init_data = rd.get('init_data')
         if raw_init_data:
-            return self.check_web_app_input(raw_init_data)
+            try:
+                return self.check_web_app_input(raw_init_data)
+            except ServiceException as excpt:
+                reasons = {
+                    'Неверный запрос, данные не прошли проверку на hash': 'auth_hash_invalid',
+                    'Неверный запрос, данные авторизации устарели': 'auth_expired',
+                    'В системе не определен TELEGRAM_BOT_TOKEN': 'auth_configuration',
+                }
+                message = excpt.args[0]
+                reason = reasons.get(message, 'auth_invalid') if isinstance(message, str) else 'auth_invalid'
+                logging.getLogger(__name__).warning('Telegram Mini App authentication rejected (%s)', reason)
+                raise
         self.restore_redirect_path_query(rd)
         msg_invalid_request = 'Неверный запрос'
         try:
@@ -642,15 +736,21 @@ class ApiAuthTelegram(CreateUserMixin, TelegramApiMixin, FrontendMixin, ApiToken
 
         token, created_token = Token.objects.get_or_create(user=user)
 
+        self.record_launch_membership(oauth)
         if photo_url:
             photo_changed = not previous or previous['photo'] != photo_url
             if not profile.photo or (not keep_user_data and photo_changed):
                 profile.put_photo_from_url(photo_url)
-        return dict(
+        result = dict(
             user_id=user.pk,
             user_uuid=str(user.profile.uuid),
             auth_token=token.key,
         )
+        if hasattr(self, 'group_map_source'):
+            result['group_map_source'] = self.group_map_source
+        if getattr(self, 'group_map_instance', None):
+            result['group_map_instance'] = self.group_map_instance
+        return result
 
     def do_redirect(self, request, rd, data):
         redirect_path = rd.get('redirect_path')
@@ -1673,6 +1773,7 @@ class ApiProfile(CreateUserMixin, UuidMixin, GenderMixin, FrontendMixin, Telegra
             for f in ('is_org',):
                 if f in  request.data:
                     setattr(profile, f, bool(request.data[f]))
+            old_point = profile.latitude, profile.longitude
             if 'latitude' in request.data and 'longitude' in request.data:
                 latitude = longitude = None
                 try:
@@ -1749,6 +1850,8 @@ class ApiProfile(CreateUserMixin, UuidMixin, GenderMixin, FrontendMixin, Telegra
 
             user.save()
             profile.save()
+            if old_point != (profile.latitude, profile.longitude):
+                transaction.on_commit(lambda: publish_map_changed(user.pk), robust=True)
             data = profile.data_dict(request)
             data.update(profile.parents_dict(request))
             data.update(profile.data_WAK())
@@ -2069,9 +2172,12 @@ class ApiBotGroup(ApiBotGroupMixin, APIView):
             pass
         return Response(data=data, status=status_code)
 
-    def check_data(self, request):
-        if request.data.get('tg_token', '') != settings.TELEGRAM_BOT_TOKEN:
+    def check_data(self, request, require_chat_id=True):
+        token = request.data.get('tg_token')
+        if not isinstance(token, str) or not token or token != settings.TELEGRAM_BOT_TOKEN:
             raise ServiceException('Неверный токен телеграм бота')
+        if not require_chat_id:
+            return
         try:
             chat_id = int(request.data.get('chat_id') or 0)
         except (ValueError, TypeError,):
@@ -2081,7 +2187,31 @@ class ApiBotGroup(ApiBotGroupMixin, APIView):
 
     def post(self, request):
         try:
+            if 'pin_cards_after' in request.data:
+                self.check_data(request, require_chat_id=False)
+                try:
+                    after = int(request.data['pin_cards_after'])
+                    if not 0 <= after < 2 ** 63:
+                        raise ValueError
+                except (TypeError, ValueError, OverflowError):
+                    raise ServiceException('Неверный курсор')
+                cards = TgGroup.objects.filter(
+                    pk__gt=after, pin_message_id__isnull=False, type__in=('group', 'supergroup'),
+                ).order_by('pk').values('pk', 'chat_id', 'pin_message_id')[:100]
+                return Response(data=list(cards), status=status.HTTP_200_OK)
             self.check_data(request)
+            if 'chat_instance' in request.data:
+                from .group_chat_instances import bind_group
+
+                group = TgGroup.objects.filter(
+                    chat_id=int(request.data['chat_id']),
+                    type__in=('group', 'supergroup'),
+                ).first()
+                if group is None:
+                    return Response(data={}, status=status.HTTP_404_NOT_FOUND)
+                if not bind_group(request.data['chat_instance'], group.pk):
+                    raise ServiceException('Не удалось привязать карту к группе')
+                return Response(data=dict(bound=True), status=status.HTTP_200_OK)
             tg_group, created_ = self.group_post(request.data)
             data = tg_group.data_dict()
             data.update(created=created_)

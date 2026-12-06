@@ -1,6 +1,7 @@
 from django.contrib import admin
 
 from .models import (
+    MeetupEvent,
     VpnServerRunway,
     VpnProfile,
     VpnStatsSnapshot,
@@ -9,6 +10,17 @@ from .models import (
     VpnRunwayLedgerEntry,
     VpnFeedbackTicket,
 )
+
+
+@admin.register(MeetupEvent)
+class MeetupEventAdmin(admin.ModelAdmin):
+    list_display = ('address', 'owner', 'group', 'approved', 'enabled')
+    list_filter = ('approved', 'enabled')
+    actions = ('approve',)
+
+    @admin.action(permissions=['change'], description='Approve and enable pending events')
+    def approve(self, request, queryset):
+        queryset.filter(approved=False).update(approved=True, enabled=True)
 
 
 @admin.register(VpnServerRunway)

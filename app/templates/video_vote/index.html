@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="referrer" content="no-referrer">
+  <title>Голосование по видео</title>
+  <style>{% include "video_vote/style.css" %}</style>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <script>
+    if (new URLSearchParams(location.hash.slice(1)).has("tgWebAppData")) {
+      history.replaceState(null, "", location.pathname + location.search);
+    }
+  </script>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>Голосование по видео</h1>
+      <p id="connection" role="status">Подключаемся…</p>
+    </header>
+    <p id="notice" role="status"></p>
+    <section id="host" aria-labelledby="host-title" hidden>
+      <h2 id="host-title">Управление голосованием</h2>
+      <button id="start" type="button" hidden>Начать голосование</button>
+      <button id="close" type="button" hidden>Завершить голосование</button>
+      <form id="import" hidden>
+        <label for="transcript-file">Расшифровка с отметками времени (JSON)</label>
+        <input id="transcript-file" type="file" accept=".json,application/json" required>
+        <small>Загрузите массив сегментов с полями start, end и text. Время укажите в секундах от начала записи.</small>
+        <label for="offset">Когда началась запись относительно голосования, в секундах</label>
+        <input id="offset" type="number" step="any" value="0" required>
+        <button id="upload" type="submit">Загрузить расшифровку</button>
+      </form>
+    </section>
+    <section aria-labelledby="chart-title">
+      <div class="section-header">
+        <h2 id="chart-title">Последние 10 секунд</h2>
+        <output id="clock" aria-label="Позиция видео">0:00</output>
+      </div>
+      <div class="timeline" aria-label="График голосов">
+        <ol id="chart"></ol>
+      </div>
+      <p class="legend"><span class="yes">Да</span><span class="no">Нет</span><span class="unclear">Непонятно</span></p>
+      <p id="chart-detail" class="chart-detail"></p>
+      <div class="history">
+        <button id="earlier" type="button" aria-label="Предыдущие 10 секунд" disabled>←</button>
+        <input id="history" type="range" min="0" max="0" step="1" value="0" aria-label="Позиция в истории" disabled>
+        <button id="later" type="button" aria-label="Следующие 10 секунд" disabled>→</button>
+        <button id="live" type="button" disabled>К эфиру</button>
+      </div>
+    </section>
+    <section class="actions" aria-labelledby="vote-title">
+      <h2 id="vote-title">Ваш голос</h2>
+      <div class="choices" id="choices">
+        <button class="yes" data-choice="yes" type="button" disabled>Да</button>
+        <button class="no" data-choice="no" type="button" disabled>Нет</button>
+        <button class="unclear" data-choice="unclear" type="button" disabled>Непонятно</button>
+      </div>
+      <div id="mark" hidden>
+        <p id="mark-label"></p>
+        <button id="cancel" type="button" disabled>Отменить голос</button>
+      </div>
+    </section>
+    <p id="vote-status" role="status"></p>
+    <section id="transcript" aria-labelledby="transcript-title" hidden>
+      <h2 id="transcript-title">Расшифровка</h2>
+      <ol id="transcript-lines"></ol>
+    </section>
+  </main>
+  {{ public_id|json_script:"event-id" }}
+  <script>{% include "video_vote/code.js" %}</script>
+</body>
+</html>

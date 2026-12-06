@@ -26,6 +26,35 @@ dp, bot, bot_data = me.dp, me.bot, me.bot_data
 
 router = Router()
 
+@router.callback_query(F.data == 'group_map_bind')
+async def bind_group_map(callback: CallbackQuery):
+    if (
+        not isinstance(callback.message, Message)
+        or callback.message.chat.type not in ('group', 'supergroup')
+        or not callback.chat_instance
+    ):
+        await callback.answer('Откройте карту в группе.', show_alert=True)
+        return
+
+    status, _ = await Misc.api_request(
+        path='/api/bot/group',
+        method='post',
+        json={
+            'tg_token': settings.TOKEN,
+            'chat_id': callback.message.chat.id,
+            'chat_instance': callback.chat_instance,
+        },
+    )
+    if status == 200:
+        await callback.answer('Карта привязана к этой группе.')
+    elif status == 404:
+        await callback.answer(
+            'Назначьте бота администратором группы и откройте закреплённую карточку карты.',
+            show_alert=True,
+        )
+    else:
+        await callback.answer('Не удалось привязать карту к группе.', show_alert=True)
+
 @router.message(F.chat.type.in_((ChatType.GROUP, ChatType.SUPERGROUP)), StateFilter(None))
 async def process_group_message(message: Message, state: FSMContext):
     """
@@ -101,9 +130,11 @@ async def process_group_message(message: Message, state: FSMContext):
             )
             if status == 200:
                 logging.debug("TEST: migrate TgGroup.put {status}")                   
-                if response.get('pin_message_id'):
+                if response.get('pin_message_id') and response.get('id'):
                     logging.debug("TEST: pin_message_id= {pin_message_id}")
-                    text, reply_markup = await Misc.make_pin_group_message(message.chat)
+                    text, reply_markup = await Misc.make_pin_group_message(
+                        message.chat, group_id=response['id'],
+                    )
                     try:
                         await bot.edit_message_text(
                             chat_id=message.migrate_from_chat_id,
@@ -391,6 +422,7 @@ async def handle_bot_status_update(chat_member: ChatMemberUpdated):
             logging.debug(f"TgGroup.post result: {status}")
         except Exception as e:
             logging.error(f"TgGroup.post failed: {str(e)}")
+            status = None
             # Если post не сработал, пробуем put
             try:
                 status, response = await TgGroup.put(
@@ -403,10 +435,14 @@ async def handle_bot_status_update(chat_member: ChatMemberUpdated):
                 logging.debug(f"TgGroup.put result: {status}")
             except Exception as e:
                 logging.error(f"TgGroup.put also failed: {str(e)}")
+                status = None
+        if status != 200 or not response.get('id'):
+            logging.error('Missing group ID for map card in chat %s', chat.id)
+            return
         
         # Отправляем закреплённое сообщение
         try:
-            message = await Misc.send_pin_group_message(chat)
+            message = await Misc.send_pin_group_message(chat, group_id=response['id'])
             if message:
                 logging.info(f"Pin message sent to group {chat.title}")
                 if new_status == 'administrator' and chat_member.new_chat_member.can_pin_messages:

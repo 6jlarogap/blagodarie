@@ -1,44 +1,212 @@
 import math
 import re
+from uuid import UUID
 
+from django.conf import settings
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import Count, Q
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from contact.models import CurrentState
-from .models import Offer, Oauth, Profile, RentalOffer, ServiceBooking, TelegramApiMixin, TgGroup
+from .group_chat_instances import get_visitors
+from .models import GroupOfferInterest, Oauth, Profile, RentalOffer, RentalReservationIntent, ServiceBooking, TelegramApiMixin, TgGroup
 from .views import RentalVisibilityMixin
 
 
-class GroupMapAPI(APIView):
+class GroupMapAPI(RentalVisibilityMixin, APIView):
     permission_classes = (IsAuthenticated,)
 
     def get(self, request):
-        chat_id = request.query_params.get('chat_id', '')
-        if not re.fullmatch(r'-?\d{1,19}', chat_id):
-            return Response({'detail': 'Invalid chat_id.'}, status=400)
-        if not -(2**63) <= int(chat_id) < 2**63:
-            return Response({'detail': 'Invalid chat_id.'}, status=400)
+        return self.map_data(request, request.user, request.query_params)
+
+    def map_data(self, request, user, params, profiles_only=False, members_only=False):
+        scope = params.get('scope')
+        if scope is not None and not isinstance(scope, str):
+            return Response({'detail': 'Invalid scope.'}, status=400)
+        checklist = params.get('filters') == '1'
+        viewer_id = user.pk if checklist and (profiles_only or not params.get('profile_uuid')) else None
+        hidden_ids = self.rental_mistrust_owner_ids(user)
+        telegram = Oauth.objects.filter(provider=Oauth.PROVIDER_TELEGRAM)
+        groups = TgGroup.objects.filter(pk__in=telegram.filter(user=user).values('groups'))
+        member_groups = groups.filter(type__in=('group', 'supergroup'))
+        if checklist:
+            other_members = telegram.exclude(user=user)
+            member_groups = member_groups.filter(pk__in=other_members.values('groups'))
+            located_profiles = self.visible_points(Profile.objects.all(), hidden_ids)
+            located_memberships = other_members.filter(user_id__in=located_profiles.values('user_id')).values('groups')
+            listed_groups = member_groups.filter(pk__in=located_memberships)
+        selected_groups = member_groups.none()
+        visitors = None
+        sources = {'source' if scope is None else scope}
+        if scope == 'custom':
+            source_param = params.get('sources', '')
+            group_ids_param = params.get('group_ids', '')
+            if not isinstance(source_param, str) or not isinstance(group_ids_param, str):
+                return Response({'detail': 'Invalid map filters.'}, status=400)
+            sources = set(filter(None, source_param.split(',')))
+            chat_ids = set(filter(None, group_ids_param.split(',')))
+            if any(not re.fullmatch(r'-?\d{1,19}', chat_id) or not -(2**63) <= int(chat_id) < 2**63
+                   for chat_id in chat_ids):
+                return Response({'detail': 'Invalid group_ids.'}, status=400)
+            selected_groups = member_groups.filter(chat_id__in=chat_ids)
+            if chat_ids and selected_groups.count() != len(chat_ids):
+                return Response({'detail': 'Group membership required.'}, status=403)
+        if sources - {'all', 'mine', 'personal', 'source'}:
+            return Response({'detail': 'Invalid scope.'}, status=400)
+        excluded_group_members = None
+        if checklist and 'mine' in sources and not members_only:
+            excluded_group_members = telegram.filter(groups__in=selected_groups).values('user_id')
+        launch_group_chat_id = None
+        if 'source' in sources:
+            source_groups, visitors, error = self.source(
+                user, params, groups, listed_groups if checklist else None, members_only=members_only,
+            )
+            if error is not None:
+                return error
+            if checklist:
+                launch_group_chat_id = source_groups.filter(pk__in=listed_groups).values_list('chat_id', flat=True).first()
+                if launch_group_chat_id is not None:
+                    visitors = None
+            if members_only:
+                source_groups = source_groups.filter(type__in=('group', 'supergroup'))
+            selected_groups |= source_groups
+        if 'mine' in sources:
+            selected_groups |= member_groups
+
+        personal = Q()
+        if checklist or 'personal' in sources:
+            trusted = CurrentState.objects.filter(attitude=CurrentState.TRUST, is_reverse=False)
+            personal = (
+                Q(user_id__in=trusted.filter(user_from=user, user_to__isnull=False).values('user_to_id'))
+                | Q(user_id__in=trusted.filter(user_to=user).values('user_from_id'))
+            )
+        eligible = Q()
+        if 'all' not in sources or checklist:
+            eligible = Q(user_id__in=telegram.filter(groups__in=selected_groups).values('user_id'))
+            if excluded_group_members is not None:
+                eligible &= ~Q(user_id__in=excluded_group_members)
+            if visitors is not None:
+                eligible |= Q(user_id__in=visitors)
+            if 'personal' in sources:
+                eligible |= personal
+            if 'all' in sources:
+                eligible = ~eligible
+        if viewer_id is not None:
+            eligible |= Q(user_id=viewer_id)
+        if profiles_only:
+            if not Profile.objects.filter(
+                user=user, latitude__range=(-90, 90), longitude__range=(-180, 180),
+            ).exists():
+                return Profile.objects.none()
+            return self.visible_points(Profile.objects.filter(eligible), hidden_ids, viewer_id)
+        response = self.dataset(request, eligible, points_only=scope not in (None, 'source'), viewer_id=viewer_id)
+        if 'nodes' in response.data:
+            if launch_group_chat_id is not None:
+                response.data['launch_group_chat_id'] = str(launch_group_chat_id)
+            watch_groups = groups if 'all' in sources or (checklist and 'mine' in sources) else selected_groups
+            response.data['chat_ids'] = [str(chat_id) for chat_id in watch_groups.values_list('chat_id', flat=True)]
+            if not checklist:
+                located_profiles = self.visible_points(Profile.objects.all(), hidden_ids)
+                memberships = telegram.filter(user_id__in=located_profiles.values('user_id')).values('groups')
+                listed_groups = member_groups.filter(pk__in=memberships)
+            response.data['groups'] = [dict(chat_id=str(chat_id), title=title) for chat_id, title in
+                                       listed_groups.order_by('title', 'pk')
+                                       .values_list('chat_id', 'title')]
+            if checklist and not response.data['nodes']:
+                response.data['option_counts'] = dict.fromkeys(
+                    ('all', 'personal', 'mine', *(group['chat_id'] for group in response.data['groups'])), 0,
+                )
+            elif checklist:
+                countable = self.visible_points(Profile.objects.all(), hidden_ids, viewer_id)
+                mine = Q(user_id__in=telegram.filter(groups__in=member_groups).values('user_id'))
+                option_counts = countable.aggregate(
+                    all=Count('user_id', distinct=True),
+                    personal=Count('user_id', distinct=True, filter=personal),
+                    mine=Count('user_id', distinct=True, filter=mine),
+                )
+                group_counts = (
+                    telegram.filter(user_id__in=countable.values('user_id'), groups__in=listed_groups)
+                    .order_by().values('groups__chat_id').annotate(count=Count('user_id', distinct=True))
+                    .values_list('groups__chat_id', 'count')
+                )
+                option_counts.update((str(chat_id), count) for chat_id, count in group_counts)
+                response.data['option_counts'] = option_counts
+        return response
+
+    def source(self, user, params, groups, checklist_groups, members_only=False):
+        chat_id = params.get('chat_id', '')
+        instance = params.get('chat_instance')
+        if type(chat_id) is int:
+            chat_id = str(chat_id)
+        if not isinstance(chat_id, str) or (instance is not None and not isinstance(instance, str)):
+            return None, None, Response({'detail': 'Invalid source.'}, status=400)
+        visitors = None
+        if instance:
+            visit = get_visitors(instance, user.pk, chat_id or None, include_source=True)
+            if visit is None:
+                return None, None, Response({'detail': 'Group map context required.'}, status=403)
+            visitors, signed_chat_id = visit
+            if members_only:
+                visitors = Oauth.objects.filter(
+                    provider=Oauth.PROVIDER_TELEGRAM, user_id__in=visitors,
+                    groups__chat_id=signed_chat_id, groups__type__in=('group', 'supergroup'),
+                ).values('user_id') if visitors is not None and signed_chat_id else None
+            if not chat_id:
+                if checklist_groups is None or not signed_chat_id:
+                    return groups.none(), visitors, None
+                return checklist_groups.filter(chat_id=signed_chat_id), visitors, None
+        if not re.fullmatch(r'-?\d{1,19}', chat_id) or not -(2**63) <= int(chat_id) < 2**63:
+            return None, None, Response({'detail': 'Invalid chat_id.'}, status=400)
         try:
             group = TgGroup.objects.get(chat_id=int(chat_id))
         except (TgGroup.DoesNotExist, OverflowError):
-            return Response({'detail': 'Not found.'}, status=404)
-        profiles = list(Profile.objects.filter(
-            user__oauth__provider=Oauth.PROVIDER_TELEGRAM, user__oauth__groups=group,
-        ).select_related('user').distinct())
+            return None, None, Response({'detail': 'Not found.'}, status=404)
+        selected_groups = groups.filter(pk=group.pk)
+        if not selected_groups.exists():
+            return None, None, Response({'detail': 'Group membership required.'}, status=403)
+        return selected_groups, visitors, None
+
+    @staticmethod
+    def visible_points(profiles, hidden_ids, viewer_id=None):
+        visible = Q(owner__isnull=True) & ~Q(user_id__in=hidden_ids)
+        if viewer_id is not None:
+            visible |= Q(user_id=viewer_id)
+        return profiles.filter(visible, latitude__range=(-90, 90), longitude__range=(-180, 180))
+
+    def dataset(self, request, eligible, points_only=False, viewer_id=None):
+        hidden_ids = self.rental_mistrust_owner_ids(request.user)
+        profiles = Profile.objects.filter(eligible).distinct()
+        profile_uuid = request.query_params.get('profile_uuid')
+        if points_only:
+            profiles = self.visible_points(profiles, hidden_ids, viewer_id)
+        else:
+            profiles = profiles.exclude(user_id__in=hidden_ids)
+        if profile_uuid:
+            return self.profile_card(request, profiles.exclude(user_id__in=hidden_ids), profile_uuid)
+        if not Profile.objects.filter(
+            user=request.user, latitude__range=(-90, 90), longitude__range=(-180, 180),
+        ).exists():
+            return Response({'nodes': [], 'links': []})
+        profiles = list(profiles.select_related('user'))
         ids = [profile.user_id for profile in profiles]
         nodes = []
         for profile in profiles:
-            node = profile.data_dict(request, fmt='3d-force-graph')
+            graph_node = profile.data_dict(request, fmt='3d-force-graph')
+            node = graph_node if not points_only else {
+                key: graph_node[key] for key in ('id', 'uuid', 'first_name', 'title', 'photo', 'icon') if key in graph_node
+            }
             lat, lng = profile.latitude, profile.longitude
-            if (lat is not None and lng is not None and math.isfinite(lat) and math.isfinite(lng)
+            if ((profile.user_id == viewer_id or profile.user_id not in hidden_ids)
+                    and lat is not None and lng is not None and math.isfinite(lat) and math.isfinite(lng)
                     and -90 <= lat <= 90 and -180 <= lng <= 180):
                 node.update(latitude=lat, longitude=lng)
             else:
                 node.update(latitude=None, longitude=None)
             nodes.append(node)
+        if points_only and request.query_params.get('filters') != '1':
+            return Response({'nodes': nodes, 'links': []})
         links = CurrentState.objects.filter(
             user_from_id__in=ids, user_to_id__in=ids, attitude=CurrentState.TRUST, is_reverse=False,
         ).values('user_from_id', 'user_to_id', 'thanks_count')
@@ -46,6 +214,45 @@ class GroupMapAPI(APIView):
             dict(source=link['user_from_id'], target=link['user_to_id'], attitude=CurrentState.TRUST,
                  thanks_count=link['thanks_count']) for link in links
         ]})
+
+    def profile_card(self, request, profiles, profile_uuid):
+        try:
+            profile_uuid = UUID(profile_uuid)
+        except ValueError:
+            return Response({'detail': 'Invalid profile_uuid.'}, status=400)
+        profile = profiles.select_related('user').filter(uuid=profile_uuid).first()
+        if profile is None:
+            return Response({'detail': 'Not found.'}, status=404)
+
+        telegram = Oauth.objects.filter(provider=Oauth.PROVIDER_TELEGRAM)
+        common = TgGroup.objects.filter(
+            pk__in=telegram.filter(user=request.user).values('groups'),
+            type__in=('group', 'supergroup'),
+        ).filter(pk__in=telegram.filter(user_id=profile.user_id).values('groups')).order_by('title', 'pk')
+        names = dict(telegram.filter(uid__in=[str(group.chat_id) for group in common]).values_list('uid', 'username'))
+        common_groups = []
+        for group in common:
+            username = names.get(str(group.chat_id)) or ''
+            url = f'https://t.me/{username}' if re.fullmatch(r'[A-Za-z0-9_]+', username) else None
+            channel_id = -group.chat_id - 10**12
+            if url is None and group.type == 'supergroup' and channel_id > 0 and group.pin_message_id and group.pin_message_id > 0:
+                url = f'https://t.me/c/{channel_id}/{group.pin_message_id}'
+            common_groups.append({'title': group.title, 'url': url})
+
+        attitude = CurrentState.objects.filter(
+            user_from=request.user, user_to_id=profile.user_id, is_reverse=False,
+        ).values_list('attitude', flat=True).first()
+        defer_bot_link = request.query_params.get('defer_bot_link') == '1' and not settings.TELEGRAM_BOT_USERNAME
+        return Response(dict(
+            id=profile.user_id,
+            uuid=profile.uuid,
+            first_name=profile.user.first_name,
+            photo=profile.choose_photo(request),
+            common_groups=common_groups,
+            attitude=attitude,
+            bot_profile_url=None if defer_bot_link else TelegramApiMixin().get_deeplink(profile.user) or None,
+            bot_profile_start=profile.user.username if defer_bot_link else None,
+        ))
 
 
 class ServiceMapAPI(RentalVisibilityMixin, APIView):
@@ -106,6 +313,9 @@ class ServiceMapAPI(RentalVisibilityMixin, APIView):
         if group_chat_id is not None:
             if not re.fullmatch(r'-?\d{1,19}', group_chat_id) or not -(2**63) <= int(group_chat_id) < 2**63:
                 return Response({'detail': 'Invalid group_chat_id.'}, status=400)
+            if not Oauth.objects.filter(user=request.user, provider=Oauth.PROVIDER_TELEGRAM,
+                                        groups__chat_id=int(group_chat_id)).exists():
+                return Response({'detail': 'Group membership required.'}, status=403)
             rentals, _ = self.rental_offer_queryset(request, kind=RentalOffer.KIND_RENTAL)
             offers = (offers | rentals).filter(
                 owner__oauth__provider=Oauth.PROVIDER_TELEGRAM, owner__oauth__groups__chat_id=int(group_chat_id),
@@ -138,29 +348,57 @@ class ServiceMapAPI(RentalVisibilityMixin, APIView):
         start = page * self.page_size
         end = start + self.page_size
         total = offers.count()
-        legacy_offers = None
+        page_offers = list(offers[start:end])
+        grouped = {}
         if group_chat_id is not None:
-            legacy_offers = Offer.objects.filter(
-                closed_timestamp__isnull=True,
-                owner__oauth__provider=Oauth.PROVIDER_TELEGRAM,
-                owner__oauth__groups__chat_id=int(group_chat_id),
-                latitude__gte=-90, latitude__lte=90,
-                longitude__gte=-180, longitude__lte=180,
-            ).distinct().order_by('pk')
-            if bounds:
-                legacy_offers = legacy_offers.filter(latitude__gte=south, latitude__lte=north).filter(longitude)
-        def serialize_offer(offer):
-            result = self.serialize(offer, request)
-            if group_chat_id is not None:
-                result.update(kind=offer.kind, uuid=str(offer.uuid))
-            return result
-
-        rows = [serialize_offer(offer) for offer in offers[start:end]]
-        if legacy_offers is not None:
-            rows.extend(dict(kind='offer', uuid=str(offer.uuid), title=offer.question,
-                             latitude=offer.latitude, longitude=offer.longitude)
-                        for offer in legacy_offers[max(0, start - total):max(0, end - total)])
-            total += legacy_offers.count()
+            members = set(Oauth.objects.filter(
+                provider=Oauth.PROVIDER_TELEGRAM, groups__chat_id=int(group_chat_id),
+            ).values_list('user_id', flat=True))
+            members -= self.rental_mistrust_owner_ids(request.user)
+            offer_ids = [offer.pk for offer in page_offers]
+            interested = set(GroupOfferInterest.objects.filter(
+                group__chat_id=int(group_chat_id), offer_id__in=offer_ids, user_id__in=members,
+            ).values_list('offer_id', 'user_id'))
+            booked = set(ServiceBooking.objects.filter(
+                offer_id__in=offer_ids, status='confirmed', requester_id__in=members,
+            ).values_list('offer_id', 'requester_id'))
+            booked.update(RentalReservationIntent.objects.filter(
+                offer_id__in=offer_ids, status=RentalReservationIntent.STATUS_CONFIRMED, requester_id__in=members,
+            ).values_list('offer_id', 'requester_id'))
+            user_ids = {uid for _, uid in interested | booked} | {offer.owner_id for offer in page_offers}
+            profiles = {profile.user_id: profile for profile in Profile.objects.filter(
+                user_id__in=user_ids).select_related('user')}
+            trust = list(CurrentState.objects.filter(
+                user_from_id__in=user_ids, user_to_id__in=user_ids, attitude=CurrentState.TRUST, is_reverse=False,
+            ).values_list('user_from_id', 'user_to_id'))
+            def person(user):
+                profile = profiles.get(user.pk)
+                return dict(user_id=user.pk, name=user.get_full_name() or user.username, username=user.username,
+                            photo_url=profile.choose_thumb(request, put_default_avatar=True) if profile else '',
+                            is_self=user.pk == request.user.pk)
+            bot = getattr(settings, 'TELEGRAM_BOT_USERNAME', None)
+            for offer in page_offers:
+                ids = {uid for oid, uid in interested | booked if oid == offer.pk}
+                participants = []
+                for uid in sorted(ids):
+                    if uid not in profiles:
+                        continue
+                    row = person(profiles[uid].user)
+                    row.update(interested=(offer.pk, uid) in interested, booked=(offer.pk, uid) in booked,
+                               is_self=uid == request.user.pk)
+                    participants.append(row)
+                linked_ids = ids | {offer.owner_id}
+                links = [dict(source=a, target=b) for a, b in trust if a in linked_ids and b in linked_ids]
+                start = ('svc-' + offer.offer_sid if offer.kind == RentalOffer.KIND_SERVICE
+                         else 'rent-' + str(offer.uuid))
+                grouped[offer.pk] = dict(kind=offer.kind, uuid=str(offer.uuid), author=person(offer.owner),
+                                         participants=participants, links=links,
+                                         booking_url=f'https://t.me/{bot}?start={start}' if bot else '')
+        rows = []
+        for offer in page_offers:
+            row = self.serialize(offer, request)
+            row.update(grouped.get(offer.pk, {}))
+            rows.append(row)
         return Response(dict(
             offers=rows,
             selected_offer=selected,

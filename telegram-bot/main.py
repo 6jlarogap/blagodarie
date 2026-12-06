@@ -56,7 +56,7 @@ async def register_personal_commands(bot):
     if not commands:
         commands = await bot.get_my_commands(scope={'type': 'default'})
     additions = {'myoffers': 'Мои оферы', 'bookings': 'Мои заявки', 'requests': 'Заявки мне',
-                 'offers': 'Карта предложений'}
+                 'offers': 'Карта предложений', 'videovote': 'Голосование по ходу эфира'}
     merged = [command for command in commands if command.command not in additions]
     merged.extend({'command': command, 'description': description} for command, description in additions.items())
     await bot.set_my_commands(merged, scope=scope)
@@ -87,6 +87,7 @@ async def main_():
     me.api_session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=settings.HTTP_TIMEOUT))
     try:
         from handler_bot import router as router_bot
+        from handler_evening import router as router_evening
         from handler_callbacks import router as router_callbacks
         from handler_group import router as router_group
         from handler_offer import router as router_offer
@@ -113,6 +114,7 @@ async def main_():
         dp.include_routers(
             router_universal_offer,
             router_service_booking,
+            router_evening,
             router_bot,
             router_callbacks,
             router_group,
@@ -124,10 +126,20 @@ async def main_():
 
         await register_personal_commands(bot)
         await bot.delete_webhook(drop_pending_updates=False)
-        await dp.start_polling(
-            bot,
-            polling_timeout=20,
-        )
+        from common import Misc
+        async def refresh_saved_cards():
+            try:
+                await Misc.refresh_group_cards()
+            except Exception as exc:
+                logging.exception('Group card refresh failed')
+                print(f'Saved group cards: refresh failed ({type(exc).__name__})', flush=True)
+
+        refresh = asyncio.create_task(refresh_saved_cards())
+        try:
+            await dp.start_polling(bot, polling_timeout=20)
+        finally:
+            refresh.cancel()
+            await asyncio.gather(refresh, return_exceptions=True)
     finally:
         await me.api_session.close()
         me.api_session = None

@@ -37,6 +37,15 @@ class TgGroup(BaseModelInsertTimestamp):
     # Сообщение для прикрепления к группе/каналу
     pin_message_id = models.BigIntegerField(_("Id of Message for Pin"), null=True)
 
+    @classmethod
+    def for_chat_instance(cls, value):
+        from .group_chat_instances import get_group_pk
+
+        group_pk = get_group_pk(value)
+        if group_pk is None:
+            return None
+        return cls.objects.filter(pk=group_pk, type__in=('group', 'supergroup')).first()
+
     def data_dict(self):
         return {
             'id': self.pk,
@@ -2995,8 +3004,62 @@ class EveningPoint(models.Model):
     latitude = models.FloatField()
     longitude = models.FloatField()
     timezone = models.CharField(max_length=64)
-    expires_at = models.DateTimeField()
+    expires_at = models.DateTimeField(null=True, blank=True)
     label = models.CharField(max_length=160, blank=True, default='')
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=('group', 'user'), name='users_eveningpoint_group_user')]
+
+
+class GroupOfferInterest(models.Model):
+    group = models.ForeignKey(TgGroup, on_delete=models.CASCADE)
+    user = models.ForeignKey(User, on_delete=models.CASCADE)
+    offer = models.ForeignKey(RentalOffer, on_delete=models.CASCADE)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=('group', 'user', 'offer'), name='users_group_offer_interest_unique')]
+
+
+class MeetupEvent(models.Model):
+    group = models.ForeignKey(TgGroup, on_delete=models.CASCADE, null=True, blank=True)
+    owner = models.ForeignKey(User, on_delete=models.CASCADE)
+    address = models.CharField(max_length=255)
+    latitude = models.FloatField()
+    longitude = models.FloatField()
+    approved = models.BooleanField(default=False)
+    enabled = models.BooleanField(default=False)
+
+
+class MeetupPlaceMark(models.Model):
+    user = models.ForeignKey(User, on_delete=models.CASCADE)
+    event = models.ForeignKey(MeetupEvent, on_delete=models.CASCADE)
+    liked = models.BooleanField(default=False)
+    excluded = models.BooleanField(default=False)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=('user', 'event'), name='users_meetup_place_user_event')]
+
+
+class MeetupPersonMark(models.Model):
+    user = models.ForeignKey(User, on_delete=models.CASCADE)
+    target = models.ForeignKey(User, on_delete=models.CASCADE, related_name='+')
+    meet = models.BooleanField(default=False)
+    excluded = models.BooleanField(default=False)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=('user', 'target'), name='users_meetup_person_user_target')]
+
+
+class MeetupAssignment(models.Model):
+    group = models.ForeignKey(TgGroup, on_delete=models.CASCADE, null=True, blank=True)
+    user = models.ForeignKey(User, on_delete=models.CASCADE)
+    event = models.ForeignKey(MeetupEvent, on_delete=models.CASCADE)
+    assigned_at = models.DateTimeField()
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=('group', 'user'), name='users_meetup_assignment_group_user'),
+            models.UniqueConstraint(fields=('user',), condition=models.Q(group__isnull=True),
+                                    name='users_meetup_assignment_no_group'),
+        ]
+        indexes = [models.Index(fields=('group', 'assigned_at'), name='users_meetup_recent_idx')]

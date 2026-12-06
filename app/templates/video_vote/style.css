@@ -1,0 +1,129 @@
+:root {
+  color-scheme: dark;
+  --paper: #f3efe3;
+  --muted: #bec9c8;
+  --background: #102629;
+  --panel: #183539;
+  --line: #577377;
+  --for: #a5e2a6;
+  --against: #ffa397;
+  --abstain: #f6d582;
+  font-family: system-ui, sans-serif;
+}
+
+[hidden] { display: none !important; }
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--background);
+  color: var(--paper);
+}
+
+main {
+  max-width: 62rem;
+  margin: auto;
+  padding: max(1rem, env(safe-area-inset-top), var(--tg-content-safe-area-inset-top, 0px))
+    max(0.75rem, env(safe-area-inset-right), var(--tg-content-safe-area-inset-right, 0px))
+    max(1rem, env(safe-area-inset-bottom), var(--tg-content-safe-area-inset-bottom, 0px))
+    max(0.75rem, env(safe-area-inset-left), var(--tg-content-safe-area-inset-left, 0px));
+}
+
+header, .section-header, .history, #mark {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+h1 { margin: 0; font-size: clamp(1.25rem, 4vw, 2rem); }
+h2 { margin: 0; font-size: 1.1rem; }
+p { margin: 0.5rem 0; }
+p:empty { display: none; }
+a { color: var(--for); }
+#connection { color: var(--muted); font-size: 0.9rem; }
+#notice { color: var(--abstain); }
+
+section {
+  margin-top: 0.75rem;
+  padding: 0.75rem;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+}
+
+output, time, .bar-count { font-variant-numeric: tabular-nums; }
+output { color: var(--abstain); font-size: 1.15rem; }
+ol { list-style: none; margin: 0; padding: 0; }
+
+#chart {
+  display: grid;
+  grid-template-columns: repeat(10, minmax(0, 1fr));
+  gap: 0.125rem;
+  padding: 0.75rem 0 0.25rem;
+}
+
+#chart button {
+  display: grid;
+  width: 100%;
+  gap: 0.25rem;
+  padding: 0.125rem;
+  font-size: 0.78rem;
+  border-color: transparent;
+  min-width: 0;
+}
+
+#chart button[aria-pressed="true"] { border-color: var(--paper); }
+#chart li { min-width: 0; }
+.bars { display: flex; justify-content: center; gap: 0.125rem; height: clamp(4.5rem, 14vh, 8rem); }
+.bar { display: flex; flex: 1; min-width: 0; flex-direction: column; justify-content: end; align-items: center; color: var(--vote-color); }
+.bar-count { font-size: 0.7rem; }
+.bar-fill { width: 100%; min-height: 0.125rem; border-radius: 0.15rem 0.15rem 0 0; background: var(--vote-color); }
+.yes { --vote-color: var(--for); }
+.no { --vote-color: var(--against); }
+.unclear { --vote-color: var(--abstain); }
+.legend { display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; font-size: 0.85rem; }
+.legend span { color: var(--vote-color); }
+.chart-detail { display: none; }
+.history input { flex: 1; min-width: 2rem; min-height: 48px; accent-color: var(--abstain); }
+
+button {
+  min-height: 48px;
+  min-width: 48px;
+  padding: 0.35rem 0.65rem;
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+  background: var(--background);
+  color: var(--paper);
+  font: inherit;
+  cursor: pointer;
+}
+
+button:focus-visible, input:focus-visible, a:focus-visible {
+  outline: 2px solid var(--abstain);
+  outline-offset: 2px;
+}
+
+button:disabled { opacity: 0.58; cursor: default; }
+.choices { display: grid; grid-template-columns: 1fr 1fr minmax(7.5rem, 1.5fr); gap: 0.35rem; margin-top: 0.5rem; }
+.choices button { color: var(--vote-color); border-color: var(--vote-color); padding-inline: 0.25rem; }
+#mark { flex-wrap: wrap; margin-top: 0.5rem; }
+#host button { margin-top: 0.5rem; }
+#import { display: grid; align-items: start; gap: 0.35rem; margin-top: 0.5rem; }
+#import input { min-width: 0; min-height: 48px; color: var(--paper); font: inherit; }
+#import input[type="number"] { width: 8rem; }
+#import button { justify-self: start; }
+#import small { color: var(--muted); }
+#transcript-lines li { display: flex; gap: 0.75rem; margin-top: 0.5rem; color: var(--muted); }
+#transcript-lines [aria-current="true"] { color: var(--paper); }
+
+@media (max-width: 34rem) {
+  #chart { gap: 1px; }
+  #chart button { padding: 1px; }
+  #chart time { font-size: 0; }
+  #chart time::after { content: attr(data-short); font-size: 0.72rem; }
+  #chart button[data-marked] time::after { text-decoration: underline 2px var(--paper); }
+  .bar-count { display: none; }
+  .bars { gap: 1px; }
+  .chart-detail { display: block; font-size: 0.82rem; }
+}

@@ -5,6 +5,7 @@ djangorestframework
 django-cors-headers
 
 redis
+websockets>=14
 
 psycopg
 
