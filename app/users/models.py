@@ -3028,6 +3028,15 @@ class MeetupEvent(models.Model):
     longitude = models.FloatField()
     approved = models.BooleanField(default=False)
     enabled = models.BooleanField(default=False)
+    title = models.CharField(max_length=255, null=True, blank=True)
+    archived = models.BooleanField(default=False, null=True)
+    moved_at = models.DateTimeField(null=True)
+
+    @property
+    def status(self):
+        if self.archived:
+            return 'archived'
+        return 'enabled' if self.approved and self.enabled else 'disabled'
 
 
 class MeetupPlaceMark(models.Model):

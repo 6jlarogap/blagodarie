@@ -23,6 +23,7 @@ APP_PYTHON = '/var/lib/doverabot-restore/dependencies.8xbdMYko/venvs/app/bin/pyt
 RELEASE_MIGRATIONS = {
     ('users', '0074_meetups'): '0073_group_offer_interest',
     ('users', '0075_meetup_optional_group'): '0074_meetups',
+    ('users', '0076_meetup_event_management'): '0075_meetup_optional_group',
     ('wote', '0005_live_vote'): '0004_alter_video_source',
 }
 PRIVATE_FILES = {

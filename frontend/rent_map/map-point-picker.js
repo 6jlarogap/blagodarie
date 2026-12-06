@@ -142,6 +142,16 @@
       el.cancel.hidden = picker.required;
       if (el.locate) { el.locate.hidden = !options.personalPoint; el.locate.disabled = false; }
       el.save.disabled = !picker.moved;
+      if (options.titleRequired) {
+        picker.title = document.createElement('input');
+        picker.title.type = 'text';
+        picker.title.required = true;
+        picker.title.maxLength = 255;
+        picker.title.placeholder = 'Название ивента';
+        picker.title.setAttribute('aria-label', picker.title.placeholder);
+        picker.title.style.minHeight = '48px';
+        el.panel.prepend(picker.title);
+      }
       el.cancel.disabled = el.remove.disabled = false;
       setText(el.status, options.info || '');
       if (options.coords && !options.keepCenter) {
@@ -154,7 +164,13 @@
         state.movementBound = true;
         config.map().on('click', function (event) {
           var active = state.picker;
-          if (active && active.options.tapToSave && event.latlng) write(false, event.latlng);
+          if (!active || active.busy || !event.latlng) return;
+          if (active.options.tapToSave) write(false, event.latlng);
+          if (active.options.pickOnTap) {
+            config.map().setView([event.latlng.lat, event.latlng.lng], config.map().getZoom(), { animate: false });
+            active.moved = true;
+            el.save.disabled = false;
+          }
         });
         config.map().on('dragstart', function () {
           if (!state.picker || state.picker.busy) return;
@@ -182,6 +198,7 @@
       var picker = state.picker;
       if (!picker || picker.busy || (restore && picker.required && !(config.allowRequiredClose && config.allowRequiredClose()))) return;
       if (addressSearch && picker.options.personalPoint) addressSearch.close();
+      if (picker.title) picker.title.remove();
       state.picker = null;
       config.setPicker(null);
       if (restore) config.map().setView(picker.center, picker.zoom, { animate: false });
@@ -201,6 +218,14 @@
       if (!Number.isFinite(point.latitude) || !Number.isFinite(point.longitude) || point.latitude < -90 || point.latitude > 90) {
         setText(el.status, 'Не удалось определить точку. Передвиньте карту.');
         return;
+      }
+      if (picker.title) {
+        point.title = picker.title.value.trim();
+        if (!point.title) {
+          setText(el.status, 'Введите название ивента.');
+          picker.title.focus();
+          return;
+        }
       }
       point.longitude = ((point.longitude + 180) % 360 + 360) % 360 - 180;
       var savedCenter = [center.lat, center.lng], savedZoom = config.map().getZoom();

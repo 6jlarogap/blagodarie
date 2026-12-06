@@ -179,6 +179,7 @@
               if (error.message === 'Неверный запрос') errorCode = 'auth_invalid';
               else if (error.message === 'Неверный запрос, данные не прошли проверку на hash') errorCode = 'auth_hash_invalid';
               else if (error.message === 'Неверный запрос, данные авторизации устарели') errorCode = 'auth_expired';
+              else if (error.message === 'Нельзя автоматически подтвердить повреждённый ожидающий профиль') errorCode = 'auth_pending_profile';
               else if (error.message === 'В системе не определен TELEGRAM_BOT_TOKEN') errorCode = 'auth_configuration';
             }
           } catch (e) {}

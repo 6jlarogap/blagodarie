@@ -97,7 +97,10 @@ async def mine(message, user, chat_id=None):
         await message.answer('У вас пока нет событий.')
     for event in data['events']:
         text = escape(event['address'])
-        if event['approved']:
+        if event.get('status') == 'archived':
+            text += '\nВ архиве.'
+            markup = None
+        elif event['approved']:
             enabled = event['enabled']
             text += ('\nВключено' if enabled else '\nВыключено') + f" · Назначений: {event['count']}"
             markup = keyboard([button('Выключить' if enabled else 'Включить',
@@ -182,7 +185,8 @@ async def submit(message, state):
         return
     await state.clear()
     chat_id = event.get('review_chat_id')
-    text = 'Заявка сохранена и ожидает одобрения.'
+    text = ('Событие опубликовано.' if event.get('published')
+            else 'Заявка сохранена и ожидает одобрения.')
     if chat_id:
         link = review_link(chat_id, event['id'])
         text += '\nСсылка для администратора группы:\n' + link

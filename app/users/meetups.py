@@ -7,7 +7,7 @@ from django.conf import settings
 from django.contrib.auth.models import User
 from django.core.exceptions import ValidationError
 from django.db import transaction
-from django.db.models import Count, Q
+from django.db.models import Count, F, Q
 from django.utils import timezone
 from django.utils.crypto import constant_time_compare
 from rest_framework.exceptions import NotAuthenticated, NotFound, PermissionDenied, ValidationError as APIValidationError
@@ -61,7 +61,8 @@ def map_event_data(event, request):
         photo = event.owner.profile.choose_thumb(request, put_default_avatar=True)
     except Profile.DoesNotExist:
         photo = ''
-    return dict(event_data(event), photo_url=photo, pending=not event.approved)
+    return dict(event_data(event), title=event.title or event.address, status=event.status,
+                owned=event.owner_id == request.user.pk, photo_url=photo, pending=not event.approved)
 
 
 def notify_owners(event_ids):
@@ -127,7 +128,7 @@ class MeetupsAPI(RentalVisibilityMixin, APIView):
     def group_action(self, request, actor, action, data):
         if action == 'go' and data.get('participate') is not True:
             raise APIValidationError('Explicit participation is required.')
-        if action == 'create' and not request.user.is_authenticated:
+        if action in ('create', 'move', 'archive') and not request.user.is_authenticated:
             raise NotAuthenticated()
         if action in ('state', 'go', 'place', 'create'):
             if data.get('scope') == 'all':
@@ -150,12 +151,16 @@ class MeetupsAPI(RentalVisibilityMixin, APIView):
             owned = MeetupEvent.objects.filter(owner=actor).annotate(
                 count=Count('meetupassignment', filter=~Q(meetupassignment__user_id__in=hidden_ids)),
             )
-            return Response({'events': list(owned.order_by('pk').values('id', 'address', 'approved', 'enabled', 'count'))})
+            return Response({'events': [
+                dict(event_data(event), title=event.title or event.address, status=event.status, approved=event.approved,
+                     enabled=event.enabled, count=event.count)
+                for event in owned.order_by('pk')
+            ]})
         if action == 'submit':
             return self.submit(actor, data)
-        if action in ('toggle', 'review', 'approve'):
+        if action in ('toggle', 'move', 'archive', 'review', 'approve'):
             group = None
-            if action != 'toggle':
+            if action in ('review', 'approve'):
                 group, error = EveningAPI().group(request, user=actor)
                 if error is not None:
                     return error
@@ -170,7 +175,7 @@ class MeetupsAPI(RentalVisibilityMixin, APIView):
         return int(event_id)
 
     def public_action(self, request, actor, action, data, events):
-        events = events.filter(approved=True)
+        events = events.filter(approved=True).exclude(archived=True)
         if action == 'place':
             if 'scope' in data:
                 events = events.filter(enabled=True)
@@ -193,7 +198,7 @@ class MeetupsAPI(RentalVisibilityMixin, APIView):
 
     def state(self, request, actor, events):
         current = self.current_assignment(actor, events)
-        events = MeetupEvent.objects.filter(enabled=True).filter(
+        events = MeetupEvent.objects.filter(enabled=True).exclude(archived=True).filter(
             Q(pk__in=events.values('pk')) | Q(owner=actor, approved=False),
         ).select_related('owner__profile').order_by('pk')
         marks = {mark.event_id: mark for mark in MeetupPlaceMark.objects.filter(user=actor, event__in=events)}
@@ -230,17 +235,30 @@ class MeetupsAPI(RentalVisibilityMixin, APIView):
         return Response({'meet': bool(mark and mark.meet), 'excluded': bool(mark and mark.excluded)})
 
     @staticmethod
-    def create(request, actor, data):
+    def location(data):
         coordinates = ServiceParticipantPointAPI.coordinates(data)
         if coordinates is None:
             raise APIValidationError('Invalid coordinates.')
         latitude, longitude = coordinates
-        address = f'{latitude:.6f}, {longitude:.6f}'
+        address = data.get('address', f'{latitude:.6f}, {longitude:.6f}')
+        if not isinstance(address, str) or not 1 <= len(address.strip()) <= 255:
+            raise APIValidationError('Invalid address.')
+        return {'address': address.strip(), 'latitude': latitude, 'longitude': longitude}
+
+    @staticmethod
+    def title(data):
+        title = data.get('title')
+        if not isinstance(title, str) or not 1 <= len(title.strip()) <= 255:
+            raise APIValidationError('Invalid title.')
+        return title.strip()
+
+    def create(self, request, actor, data):
+        location = self.location(data)
+        title = self.title(data)
         with transaction.atomic():
             User.objects.select_for_update().get(pk=actor.pk)
             event, _ = MeetupEvent.objects.get_or_create(
-                owner=actor, address=address, latitude=latitude, longitude=longitude,
-                approved=False, enabled=True,
+                owner=actor, title=title, archived=False, approved=True, enabled=True, **location,
             )
         return Response({
             'event': dict(map_event_data(event, request), liked=False, excluded=False),
@@ -253,16 +271,12 @@ class MeetupsAPI(RentalVisibilityMixin, APIView):
         if not isinstance(address, str) or not 1 <= len(address.strip()) <= 255 or coordinates is None:
             raise APIValidationError('Invalid address or coordinates.')
         event = MeetupEvent.objects.create(owner=actor, address=address.strip(),
-                                           latitude=coordinates[0], longitude=coordinates[1])
-        memberships = Oauth.objects.filter(user=actor, provider=Oauth.PROVIDER_TELEGRAM)
-        review_chat_id = TgGroup.objects.filter(
-            pk__in=memberships.values('groups'), type__in=('group', 'supergroup'),
-        ).order_by('pk').values_list('chat_id', flat=True).first()
-        return Response({'id': event.pk, 'review_chat_id': str(review_chat_id) if review_chat_id is not None else None},
-                        status=201)
+                                           latitude=coordinates[0], longitude=coordinates[1],
+                                           approved=True, enabled=True)
+        return Response({'id': event.pk, 'review_chat_id': None, 'published': True}, status=201)
 
     def event_action(self, group, actor, action, data):
-        events = MeetupEvent.objects.filter(pk=self.event_id(data))
+        events = MeetupEvent.objects.filter(pk=self.event_id(data)).exclude(archived=True)
         if action in ('review', 'approve'):
             oauth = Oauth.objects.filter(user=actor, provider=Oauth.PROVIDER_TELEGRAM).first()
             if not oauth or not ApiAuthTelegram.record_group_membership(oauth, group.chat_id, moderator=True):
@@ -278,10 +292,29 @@ class MeetupsAPI(RentalVisibilityMixin, APIView):
                 return Response(event)
             events.filter(approved=False).update(approved=True, enabled=True)
             return Response({'approved': True})
+        events = events.filter(owner=actor)
+        if action == 'archive':
+            if not events.update(archived=True, enabled=False):
+                raise NotFound()
+            return Response({'status': 'archived'})
+        if action == 'move':
+            location = self.location(data)
+            if 'title' in data:
+                location['title'] = self.title(data)
+            with transaction.atomic():
+                event = events.select_for_update().first()
+                if event is None:
+                    raise NotFound()
+                changes = location.copy()
+                if (event.latitude, event.longitude) != (location['latitude'], location['longitude']):
+                    changes['moved_at'] = timezone.now()
+                events.update(**changes)
+            return Response(location)
         value = data.get('value')
         if type(value) is not bool:
             raise APIValidationError('Invalid value.')
-        if not events.filter(owner=actor, approved=True).update(enabled=value):
+        changes = {'enabled': value, 'approved': True} if value else {'enabled': value}
+        if not events.update(**changes):
             raise NotFound()
         return Response({'enabled': value})
 
@@ -303,6 +336,8 @@ class MeetupsAPI(RentalVisibilityMixin, APIView):
         hidden_ids = self.rental_mistrust_owner_ids(actor)
         traces = list(MeetupAssignment.objects.filter(
             event__in=candidates, assigned_at__gt=now - timedelta(hours=4),
+        ).filter(
+            Q(event__moved_at__isnull=True) | Q(assigned_at__gte=F('event__moved_at')),
         ).exclude(Q(user=actor) | Q(user_id__in=hidden_ids)).values_list('event_id', 'user_id', 'assigned_at'))
         people = {person_id for _, person_id, _ in traces}
         marks = {}
