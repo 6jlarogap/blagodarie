@@ -104,7 +104,8 @@
     }
     var match = /^([mg])_(-?\d{1,20})$/.exec(startParam);
     var groupCard = /^p_[1-9]\d{0,18}(?:_[a-f0-9]{32})?$/.test(startParam);
-    if (!match && !groupCard) {
+    var eveningEvent = /^e_([1-9]\d{0,19})$/.exec(startParam);
+    if (!match && !groupCard && !eveningEvent) {
       if (startParam || window.location.pathname !== '/' || !webApp || !webApp.initData) return false;
       var root = typeof document !== 'undefined' && document.documentElement;
       if (!root || !root.dataset || root.dataset.participantMapRoot !== '1') return false;
@@ -117,15 +118,16 @@
       return true;
     }
     var domainHost = /(^|\.)doverabot\.ru$/i.test(window.location.hostname);
-    var isMap = groupCard || match[1] === 'm';
-    var routeKey = groupCard ? 'group_card' : (isMap ? 'chat_id' : 'tgr');
-    var routeValue = groupCard ? '1' : match[2];
+    var isMap = Boolean(eveningEvent) || groupCard || (match && match[1] === 'm');
+    var routeKey = eveningEvent ? 'participant_map' : groupCard ? 'group_card' : (isMap ? 'chat_id' : 'tgr');
+    var routeValue = eveningEvent ? '1' : groupCard ? '1' : match[2];
     var target = new URL(isMap
       ? (domainHost ? 'https://doverabot.ru/offer/' : '/offer/')
       : (domainHost ? 'https://doverabot.ru/graph/' : '/graph/'), window.location.origin);
     if (window.location.origin === target.origin && window.location.pathname === target.pathname &&
-        params.get(routeKey) === routeValue) return false;
+        params.get(routeKey) === routeValue && (!eveningEvent || params.get('evening_event') === eveningEvent[1])) return false;
     target.searchParams.set(routeKey, routeValue);
+    if (eveningEvent) target.searchParams.set('evening_event', eveningEvent[1]);
     target.searchParams.set('mini_app', '1');
     target.hash = window.location.hash;
     window.location.replace(target.toString());

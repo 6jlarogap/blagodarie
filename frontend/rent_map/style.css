@@ -1279,8 +1279,8 @@ h2 {
 }
 
 .group-map-mode .profile-point-menu:not([hidden]) { display: flex; flex-direction: column; gap: 6px; background: transparent; border: 0; box-shadow: none; pointer-events: none; }
-.group-map-mode .profile-point-menu :is(button, a) { pointer-events: auto; }
-.group-map-mode .profile-point-menu :is(button, a) { align-self: flex-start; width: fit-content; max-width: 100%; min-width: 48px; min-height: 48px; text-align: left; justify-content: flex-start; margin: 0; color: var(--teal-dark); background: transparent; border-color: var(--line); }
+.group-map-mode .profile-point-menu :is(button, a, select) { pointer-events: auto; }
+.group-map-mode .profile-point-menu :is(button, a, select) { align-self: flex-start; width: fit-content; max-width: 100%; min-width: 48px; min-height: 48px; text-align: left; justify-content: flex-start; margin: 0; color: var(--teal-dark); background: transparent; border-color: var(--line); }
 #meetupGo {
   position: fixed;
   z-index: 840;

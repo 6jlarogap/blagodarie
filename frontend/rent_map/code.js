@@ -2211,6 +2211,7 @@
 
   async function initGroupMode(chatId, groupCard = false) {
     var personalEntry = !groupCard && !chatId;
+    var sharedEveningEvent = new URLSearchParams(window.location.search).get('evening_event');
     state.groupMapMode = true;
     state.groupChatId = chatId;
     state.groupScope = personalEntry ? 'personal' : 'source';
@@ -2465,7 +2466,8 @@
           Array.from(actions.children).forEach(function (control) { control.disabled = true; });
           try {
             var response = await serviceAuthRequest('/api/group/evening/meetups/', {
-              method: 'POST', json: Object.assign({}, params, fields, { action: action, event_id: place.id })
+              method: 'POST', json: Object.assign({}, params, fields, { action: action, event_id: place.id },
+                mine && action === 'place' ? { mine: true } : {})
             });
             if (!response.ok) throw new Error('write failed');
             if (request === eveningRequest && eveningActive) await loadEvening();
@@ -2476,13 +2478,26 @@
         });
         actions.appendChild(button);
       }
-      if (!mine) {
+      if (!mine || place.status === 'enabled') {
         addAction('Нравится', 'place', { mark: 'liked', value: !place.liked }, Boolean(place.liked));
         addAction('Исключить', 'place', { mark: 'excluded', value: !place.excluded }, Boolean(place.excluded));
-      } else if (place.status !== 'archived') {
+      }
+      if (mine && place.status !== 'archived') {
         addAction(place.status === 'enabled' ? 'Выключить' : 'Включить', 'toggle', { value: place.status !== 'enabled' });
         addAction('Архивировать', 'archive');
         addAction('Изменить место', 'move');
+      }
+      if (eveningBotUsername && place.approved === true && (!mine || place.status === 'enabled')) {
+        var shareUrl = 'https://t.me/' + encodeURIComponent(eveningBotUsername) + '?startapp=e_' + encodeURIComponent(place.id);
+        var link = document.createElement('a');
+        link.className = 'button secondary';
+        link.textContent = 'Поделиться ивентом';
+        link.href = 'https://t.me/share/url?url=' + encodeURIComponent(shareUrl);
+        link.target = '_blank';
+        link.rel = 'noopener';
+        link.style.minHeight = '48px';
+        bindMeetupBotLink(link);
+        actions.appendChild(link);
       }
       return card;
     }
@@ -2724,7 +2739,7 @@
       $('groupFit').hidden = !bounds.length;
       if (eveningFitDone || !bounds.length) return;
       eveningFitDone = true;
-      state.map.fitBounds(bounds, { padding: [36, 36], maxZoom: 11, animate: false });
+      state.map.fitBounds(bounds, { padding: [36, 36], maxZoom: 16, animate: false });
     }
 
     function eveningPointIcon(point, extraClass) {
@@ -2736,6 +2751,7 @@
     async function loadEvening(groupLoad) {
       if (!eveningActive) return;
       var eventChat = eveningChatId, overlayChat = eveningMapChat(), request = ++eveningRequest;
+      var selectedEvent = sharedEveningEvent;
       var params = groupMapParams();
       var filter = meetupFilter.value, mine = filter === 'mine';
       eveningBounds = [];
@@ -2752,7 +2768,8 @@
           eventChat ? serviceAuthRequest('/api/group/evening/', { params: { chat_id: eventChat } }).catch(function () {}) : null,
           overlayChat ? loadEveningOffers(overlayChat, request) : [], loadEveningBot(),
           serviceAuthRequest('/api/group/evening/meetups/', { params: mine ? { action: 'mine' } : params }).catch(function () {}),
-          overlayChat && groupLoad
+          overlayChat && groupLoad,
+          selectedEvent ? serviceAuthRequest('/api/group/evening/meetups/', { params: { action: 'shared', event_id: selectedEvent } }).catch(function () {}) : null
         ]);
         var response = results[0];
         if (request !== eveningRequest || !eveningActive) return;
@@ -2774,23 +2791,38 @@
         if (!Number.isFinite(serverNow)) serverNow = fetchedAt;
         var meetups = results[3];
         meetupData = meetups && meetups.ok && meetups.data && Array.isArray(meetups.data.events) ? meetups.data : null;
+        var sharedResponse = results[5];
+        var sharedPlace = sharedResponse && sharedResponse.ok && sharedResponse.data && sharedResponse.data.event && String(sharedResponse.data.event.id) === String(selectedEvent) ? sharedResponse.data.event : null;
+        if (selectedEvent && sharedEveningEvent === selectedEvent) sharedEveningEvent = null;
+        if (sharedPlace && !meetupData) meetupData = { events: [], assignment: null };
         function renderEvening() {
           if (!eveningActive || request !== eveningRequest) return;
           eveningMarkers.forEach(function (marker) { state.map.removeLayer(marker); });
           eveningMarkers = [];
           var now = serverNow + Date.now() - fetchedAt, next = Infinity;
           var bounds = [];
-          if (meetupData) meetupData.events.forEach(function (place) {
-            if (mine && meetupOwnStatus.value !== 'all' && place.status !== meetupOwnStatus.value) return;
-            if (!mine && Boolean(place.excluded) !== (filter === 'excluded')) return;
-            if (filter === 'liked' && !place.liked) return;
+          var sharedMarker = null;
+          var places = meetupData ? meetupData.events : [];
+          if (sharedPlace) places = [sharedPlace].concat(places.filter(function (place) { return String(place.id) !== String(sharedPlace.id); }));
+          if (places.length) places.forEach(function (place) {
+            var isSharedEvent = sharedPlace === place && place.approved === true;
+            if (!isSharedEvent && mine && meetupOwnStatus.value !== 'all' && place.status !== meetupOwnStatus.value) return;
+            if (!isSharedEvent && !mine && Boolean(place.excluded) !== (filter === 'excluded')) return;
+            if (!isSharedEvent && filter === 'liked' && !place.liked) return;
             var coords = serviceCoordinates(place);
             if (!coords) return;
             bounds.push(coords);
-            eveningMarkers.push(window.L.marker(coords, {
+            var marker = window.L.marker(coords, {
               title: place.title || place.address, icon: eveningPointIcon(place, ' evening-event')
-            }).addTo(state.map).bindPopup(meetupCard(place, mine, params, request)));
+            }).addTo(state.map).bindPopup(meetupCard(place, mine, isSharedEvent ? { shared: true } : params, request));
+            eveningMarkers.push(marker);
+            if (isSharedEvent) sharedMarker = marker;
           });
+          if (selectedEvent && sharedMarker) {
+            eveningFitDone = true;
+            state.map.setView(serviceCoordinates(sharedPlace), 16, { animate: false });
+            sharedMarker.openPopup();
+          }
           var ownPoint = points.find(function (point) {
             var expires = Date.parse(point.expires_at);
             return point.is_self === true && (!Number.isFinite(expires) || expires > now);
@@ -2798,13 +2830,13 @@
           eveningOwnCoords = ownPoint ? serviceCoordinates(ownPoint) : null;
           eveningOwn = Boolean(eveningOwnCoords);
           var ownCoords = eveningOwnCoords || serviceCoordinates(state.serviceOwnPoint);
-          if (ownCoords) bounds.unshift(ownCoords);
           if (mine) {
-            fitEveningBounds(bounds);
+            fitEveningBounds(bounds.length || !ownCoords ? bounds : [ownCoords]);
             eveningControls();
             if (!state.mapPointPicker) {
               if (meetupData) setMapStatus('');
               else setMapError('Не удалось загрузить мои ивенты.');
+              if (selectedEvent && !sharedMarker) setMapError('Ивент недоступен на этой карте.');
             }
             return;
           }
@@ -2819,9 +2851,10 @@
                 pane: ownPointPane(), title: assignment.address, icon: eveningPointIcon({ name: assignment.address })
               }).addTo(state.map).bindPopup(assignedAddress));
             }
-            fitEveningBounds(bounds);
+            fitEveningBounds(bounds.length || !ownCoords ? bounds : [ownCoords]);
             eveningControls();
             if (!state.mapPointPicker) setMapStatus('');
+            if (selectedEvent && !sharedMarker && !state.mapPointPicker) setMapError('Ивент недоступен на этой карте.');
             return;
           }
           renderEveningOffers(offers, overlayChat, request);
@@ -2838,23 +2871,25 @@
             var marker = window.L.marker(coords, { pane: own ? ownPointPane() : 'markerPane', title: title.textContent, icon: eveningPointIcon(point) }).addTo(state.map).bindPopup(popup);
             eveningMarkers.push(marker);
           });
-          fitEveningBounds(bounds);
+          fitEveningBounds(bounds.length || !ownCoords ? bounds : [ownCoords]);
           eveningControls();
           if (!state.mapPointPicker) {
             if (meetupData) setMapStatus('');
             else setMapError('Не удалось загрузить вечерние встречи. Откройте режим повторно.');
+            if (selectedEvent && !sharedMarker) setMapError('Ивент недоступен на этой карте.');
           }
           if (Number.isFinite(next)) eveningTimer = window.setTimeout(renderEvening, Math.min(next + 1, 2147483647));
         }
         window.clearTimeout(eveningTimer);
         state.renderEvening = renderEvening;
         renderEvening();
+        selectedEvent = null;
         return true;
       } catch (error) {
         if (request === eveningRequest && eveningActive) setMapError('Не удалось загрузить места на вечер. Откройте режим повторно.');
       }
     }
-    el.groupEvening.addEventListener('click', async function () {
+    async function openEvening() {
       if (state.mapPointPicker) return;
       leaveEvening();
       closeGroupMenu();
@@ -2871,7 +2906,8 @@
       if (!state.auth || !state.auth.auth_token) { setMapStatus('Откройте карту из Telegram, чтобы увидеть места на вечер.'); return; }
       setMapStatus('Загрузка мест на вечер…');
       await chooseEveningChat();
-    });
+    }
+    el.groupEvening.addEventListener('click', openEvening);
     el.eveningEdit.addEventListener('click', function () { editEvening(); });
     function closeGroupMenu() {
       state.profilePointMenuOpen = false;
@@ -3140,6 +3176,12 @@
     if (await profilePromise) {
       el.groupGraphLink.hidden = false;
       el.groupPeople.hidden = false;
+      if (sharedEveningEvent) {
+        if (state.serviceOwnPoint) await loadGroupPoints(true);
+        el.groupLoadProgress.hidden = true;
+        await openEvening();
+        return;
+      }
       if (state.serviceOwnPoint) {
         await loadGroupPoints(true);
         return;

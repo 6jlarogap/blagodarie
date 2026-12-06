@@ -97,12 +97,15 @@ class MeetupsAPI(RentalVisibilityMixin, APIView):
     def get(self, request):
         actor = self.actor(request)
         if request.query_params.get('groups') == '1':
-            memberships = Oauth.objects.filter(user=actor, provider=Oauth.PROVIDER_TELEGRAM)
-            groups = TgGroup.objects.filter(pk__in=memberships.values('groups'), type__in=('group', 'supergroup'))
+            groups = self.member_groups(actor)
             return Response({'groups': [
                 {'chat_id': str(chat_id), 'title': title}
                 for chat_id, title in groups.order_by('title', 'pk').values_list('chat_id', 'title')
             ]})
+        if request.query_params.get('action') == 'shared':
+            event = self.shared_event(request, actor, request.query_params)
+            mark = MeetupPlaceMark.objects.filter(user=actor, event=event).first()
+            return Response({'event': self.public_event_data(event, request, mark)})
         if 'target_uuid' in request.query_params:
             return self.person(actor, request.query_params)
         action = 'mine' if request.query_params.get('action') == 'mine' else 'state'
@@ -121,15 +124,53 @@ class MeetupsAPI(RentalVisibilityMixin, APIView):
             events = MeetupEvent.objects.filter(owner_id__in=profiles.values('user_id'), approved=True)
             current = self.current_assignment(actor, events)
             return Response({'assignment': event_data(current.event if current else None)})
+        if action == 'place' and data.get('shared') is True:
+            return self.place(actor, self.shared_event(request, actor, data), data)
         if action in ('person', 'person_state'):
             return self.person(actor, data, write=action == 'person')
         return self.group_action(request, actor, action, data)
+
+    @staticmethod
+    def member_groups(actor):
+        memberships = Oauth.objects.filter(user=actor, provider=Oauth.PROVIDER_TELEGRAM)
+        return TgGroup.objects.filter(pk__in=memberships.values('groups'), type__in=('group', 'supergroup'))
+
+    def shared_event(self, request, actor, data):
+        event_id = self.event_id(data)
+        group_ids = ','.join(map(str, self.member_groups(actor).values_list('chat_id', flat=True)))
+        profiles = GroupMapAPI().map_data(
+            request, actor, {'scope': 'custom', 'sources': 'mine,personal', 'group_ids': group_ids},
+            profiles_only=True, members_only=True,
+        )
+        if isinstance(profiles, Response):
+            raise NotFound()
+        event = MeetupEvent.objects.filter(
+            pk=event_id, approved=True, enabled=True, archived=False, owner_id__in=profiles.values('user_id'),
+        ).select_related('owner__profile').first()
+        if not event:
+            raise NotFound()
+        return event
+
+    @staticmethod
+    def public_event_data(event, request, mark):
+        return dict(map_event_data(event, request), approved=event.approved,
+                    liked=bool(mark and mark.liked), excluded=bool(mark and mark.excluded))
+
+    def place(self, actor, event, data):
+        mark, _ = MeetupPlaceMark.objects.update_or_create(
+            user=actor, event=event, defaults=self.mark(data, ('liked', 'excluded')),
+        )
+        return Response({'liked': mark.liked, 'excluded': mark.excluded})
 
     def group_action(self, request, actor, action, data):
         if action == 'go' and data.get('participate') is not True:
             raise APIValidationError('Explicit participation is required.')
         if action in ('create', 'move', 'archive') and not request.user.is_authenticated:
             raise NotAuthenticated()
+        if action == 'place' and data.get('mine') is True:
+            return self.public_action(request, actor, action, data, MeetupEvent.objects.filter(
+                owner=actor, enabled=True,
+            ))
         if action in ('state', 'go', 'place', 'create'):
             if data.get('scope') == 'all':
                 data = dict(data.items(), scope='custom', sources='', group_ids='')
@@ -151,9 +192,11 @@ class MeetupsAPI(RentalVisibilityMixin, APIView):
             owned = MeetupEvent.objects.filter(owner=actor).annotate(
                 count=Count('meetupassignment', filter=~Q(meetupassignment__user_id__in=hidden_ids)),
             )
+            marks = {mark.event_id: mark for mark in MeetupPlaceMark.objects.filter(user=actor, event__owner=actor)}
             return Response({'events': [
                 dict(event_data(event), title=event.title or event.address, status=event.status, approved=event.approved,
-                     enabled=event.enabled, count=event.count)
+                     enabled=event.enabled, count=event.count, liked=bool(event.pk in marks and marks[event.pk].liked),
+                     excluded=bool(event.pk in marks and marks[event.pk].excluded))
                 for event in owned.order_by('pk')
             ]})
         if action == 'submit':
@@ -179,13 +222,12 @@ class MeetupsAPI(RentalVisibilityMixin, APIView):
         if action == 'place':
             if 'scope' in data:
                 events = events.filter(enabled=True)
-            event = events.filter(pk=self.event_id(data)).first()
+            event = MeetupEvent.objects.filter(pk=self.event_id(data), archived=False).filter(
+                Q(pk__in=events.values('pk')) | Q(owner=actor, enabled=True, approved=False),
+            ).first()
             if not event:
                 raise NotFound()
-            mark, _ = MeetupPlaceMark.objects.update_or_create(
-                user=actor, event=event, defaults=self.mark(data, ('liked', 'excluded')),
-            )
-            return Response({'liked': mark.liked, 'excluded': mark.excluded})
+            return self.place(actor, event, data)
         if action == 'go':
             return self.go(actor, events)
         return self.state(request, actor, events)
@@ -204,9 +246,7 @@ class MeetupsAPI(RentalVisibilityMixin, APIView):
         marks = {mark.event_id: mark for mark in MeetupPlaceMark.objects.filter(user=actor, event__in=events)}
         return Response({
             'events': [
-                dict(map_event_data(event, request), liked=bool(event.pk in marks and marks[event.pk].liked),
-                     excluded=bool(event.pk in marks and marks[event.pk].excluded))
-                for event in events
+                self.public_event_data(event, request, marks.get(event.pk)) for event in events
             ],
             'assignment': event_data(current.event if current else None),
         })
