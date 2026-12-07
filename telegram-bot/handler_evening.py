@@ -1,5 +1,6 @@
 import re
 from html import escape
+from urllib.parse import urlencode
 from uuid import UUID
 
 from aiogram import F, Router
@@ -58,6 +59,12 @@ def review_link(chat_id, event_id):
     return f'https://t.me/{me.bot_data.username}?start=eveningreview_{chat_id}_{event_id}'
 
 
+def share_event_button(event_id):
+    event_url = f'https://t.me/{me.bot_data.username}?startapp=e_{event_id}'
+    return InlineKeyboardButton(text='Поделиться ивентом',
+                                url='https://t.me/share/url?' + urlencode({'url': event_url}))
+
+
 async def review(message, user, chat_id, event_id):
     status, event = await api(user, 'review', chat_id=chat_id, event_id=event_id)
     if status != 200:
@@ -103,8 +110,11 @@ async def mine(message, user, chat_id=None):
         elif event['approved']:
             enabled = event['enabled']
             text += ('\nВключено' if enabled else '\nВыключено') + f" · Назначений: {event['count']}"
-            markup = keyboard([button('Выключить' if enabled else 'Включить',
-                                      f"toggle:{event['id']}:{int(not enabled)}")])
+            rows = [[button('Выключить' if enabled else 'Включить',
+                            f"toggle:{event['id']}:{int(not enabled)}")]]
+            if enabled:
+                rows.append([share_event_button(event['id'])])
+            markup = keyboard(*rows)
         else:
             text += '\nНа одобрении.'
             if chat_id:
@@ -190,7 +200,10 @@ async def submit(message, state):
     if chat_id:
         link = review_link(chat_id, event['id'])
         text += '\nСсылка для администратора группы:\n' + link
-    await message.answer(text, reply_markup=keyboard([button('Мои события', 'mine')]))
+    rows = [[button('Мои события', 'mine')]]
+    if event.get('published'):
+        rows.insert(0, [share_event_button(event['id'])])
+    await message.answer(text, reply_markup=keyboard(*rows))
     if not chat_id:
         return
     try:

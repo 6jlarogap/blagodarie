@@ -1,5 +1,6 @@
 import os, re, hmac, hashlib, json, time, datetime, copy, string, random
 import logging
+import traceback
 from io import BytesIO
 from decimal import Decimal, InvalidOperation
 import redis, html
@@ -30,7 +31,8 @@ from rest_framework.authtoken.models import Token
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.parsers import JSONParser, MultiPartParser, FormParser
 from rest_framework import status
-from rest_framework.exceptions import NotAuthenticated, NotFound, PermissionDenied
+from rest_framework.exceptions import NotAuthenticated, NotFound, ParseError, PermissionDenied
+from rest_framework.exceptions import ValidationError as DRFValidationError
 
 from app.utils import ServiceException, SkipException, FrontendMixin, FromToCountMixin
 from app.models import UnclearDate, PhotoModel, GenderMixin
@@ -650,18 +652,7 @@ class ApiAuthTelegram(CreateUserMixin, TelegramApiMixin, FrontendMixin, ApiToken
         rd = self.copy_request_data(request)
         raw_init_data = rd.get('init_data')
         if raw_init_data:
-            try:
-                return self.check_web_app_input(raw_init_data)
-            except ServiceException as excpt:
-                reasons = {
-                    'Неверный запрос, данные не прошли проверку на hash': 'auth_hash_invalid',
-                    'Неверный запрос, данные авторизации устарели': 'auth_expired',
-                    'В системе не определен TELEGRAM_BOT_TOKEN': 'auth_configuration',
-                }
-                message = excpt.args[0]
-                reason = reasons.get(message, 'auth_invalid') if isinstance(message, str) else 'auth_invalid'
-                logging.getLogger(__name__).warning('Telegram Mini App authentication rejected (%s)', reason)
-                raise
+            return self.check_web_app_input(raw_init_data)
         self.restore_redirect_path_query(rd)
         msg_invalid_request = 'Неверный запрос'
         try:
@@ -779,27 +770,42 @@ class ApiAuthTelegram(CreateUserMixin, TelegramApiMixin, FrontendMixin, ApiToken
 
     @transaction.atomic
     def process_request(self, request):
+        stage = 'input'
         try:
-            # request data, got by GET or POST
-            #
             rd = self.check_input(request)
-
-            # output data
-            #
+            stage = 'identity'
             data = self.process_input(rd)
-
-            # redirect with output data as cookie или return output data
-            #
+            stage = 'redirect'
             redirected_response = self.do_redirect(request, rd, data)
             if redirected_response:
                 return redirected_response
-
-            status_code = 200
-        except ServiceException as excpt:
+            return Response(data=data)
+        except (ServiceException, ParseError, DRFValidationError) as excpt:
             transaction.set_rollback(True)
-            data = dict(message=excpt.args[0])
-            status_code = 400
-        return Response(data=data, status=status_code)
+            if isinstance(excpt, ServiceException):
+                message = excpt.args[0]
+                reasons = {
+                    'Неверный запрос': 'auth_invalid',
+                    'Неверный запрос, данные не прошли проверку на hash': 'auth_hash_invalid',
+                    'Неверный запрос, данные авторизации устарели': 'auth_expired',
+                    'Нельзя автоматически подтвердить повреждённый ожидающий профиль': 'auth_pending_profile',
+                    'В системе не определен TELEGRAM_BOT_TOKEN': 'auth_configuration',
+                }
+                code = reasons.get(message) if isinstance(message, str) else None
+                response = Response(data={'message': message}, status=400)
+            else:
+                code = 'auth_parse_error' if isinstance(excpt, ParseError) else 'auth_validation_error'
+                response = self.handle_exception(excpt)
+            code = code or 'auth_rejected'
+            request_id = uuid4().hex
+            origin = traceback.extract_tb(excpt.__traceback__)[-1]
+            logging.getLogger(__name__).warning(
+                'Telegram authentication rejected code=%s stage=%s request_id=%s source=%s:%d',
+                code, stage, request_id, origin.name, origin.lineno,
+            )
+            if isinstance(response.data, dict):
+                response.data.update(code=code, request_id=request_id)
+            return response
 
     def get(self, request):
         return self.process_request(request)

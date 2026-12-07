@@ -2565,6 +2565,8 @@
 
     function meetupCard(place, mine, params, request, marker) {
       var card = document.createElement('div');
+      card.style.maxHeight = '60vh';
+      card.style.overflowY = 'auto';
       var heading = document.createElement('strong');
       heading.textContent = place.title || place.address;
       card.appendChild(heading);
@@ -2624,15 +2626,6 @@
         });
         actions.appendChild(button);
       }
-      if (!mine || place.status === 'enabled') {
-        addAction('Нравится', 'place', { mark: 'liked', value: !place.liked }, Boolean(place.liked));
-        addAction('Исключить', 'place', { mark: 'excluded', value: !place.excluded }, Boolean(place.excluded));
-      }
-      if (mine && place.status !== 'archived') {
-        addAction(place.status === 'enabled' ? 'Выключить' : 'Включить', 'toggle', { value: place.status !== 'enabled' });
-        addAction('Архивировать', 'archive');
-        addAction('Изменить место', 'move');
-      }
       if (place.approved === true && (!mine || place.status === 'enabled')) {
         var link = document.createElement('a');
         link.className = 'button secondary';
@@ -2671,6 +2664,15 @@
           });
           actions.appendChild(retry);
         }
+      }
+      if (!mine || place.status === 'enabled') {
+        addAction('Нравится', 'place', { mark: 'liked', value: !place.liked }, Boolean(place.liked));
+        addAction('Исключить', 'place', { mark: 'excluded', value: !place.excluded }, Boolean(place.excluded));
+      }
+      if (mine && place.status !== 'archived') {
+        addAction(place.status === 'enabled' ? 'Выключить' : 'Включить', 'toggle', { value: place.status !== 'enabled' });
+        addAction('Архивировать', 'archive');
+        addAction('Изменить место', 'move');
       }
       return card;
     }
