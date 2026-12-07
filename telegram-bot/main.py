@@ -56,7 +56,8 @@ async def register_personal_commands(bot):
     if not commands:
         commands = await bot.get_my_commands(scope={'type': 'default'})
     additions = {'myoffers': 'Мои оферы', 'bookings': 'Мои заявки', 'requests': 'Заявки мне',
-                 'offers': 'Карта предложений', 'videovote': 'Голосование по ходу эфира'}
+                 'offers': 'Карта предложений', 'videovote': 'Голосование по ходу эфира',
+                 'groups': 'Группы с ботом'}
     merged = [command for command in commands if command.command not in additions]
     merged.extend({'command': command, 'description': description} for command, description in additions.items())
     await bot.set_my_commands(merged, scope=scope)

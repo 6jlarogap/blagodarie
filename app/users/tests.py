@@ -328,6 +328,21 @@ class TelegramPendingProfileTests(TestCase):
                 expected_kind + '_name',
             )
 
+    def test_bot_group_candidates_require_token_and_include_groups_without_pins(self):
+        from users.models import TgGroup
+        older = TgGroup.objects.create(chat_id=-1001, type='group')
+        group = TgGroup.objects.create(chat_id=-1002, type='group', pin_message_id=2)
+        TgGroup.objects.create(chat_id=-1003, type='channel')
+        supergroup = TgGroup.objects.create(chat_id=-1004, type='supergroup')
+        url = '/api/bot/group'
+        self.assertEqual(self.client.post(url, {'groups_after': older.pk}, format='json').status_code, 400)
+        response = self.client.post(url, {'groups_after': older.pk, 'tg_token': self.bot_token}, format='json')
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data, [
+            {'pk': group.pk, 'chat_id': group.chat_id},
+            {'pk': supergroup.pk, 'chat_id': supergroup.chat_id},
+        ])
+
     @mock.patch('users.models.TelegramApiMixin.send_to_telegram', return_value=True)
     def test_non_person_alias_moves_without_relations_and_person_only_actions_are_rejected(self, _send):
         sender = User.objects.create_user(username='kind-sender', first_name='Sender')

@@ -35,7 +35,7 @@ class MainLifecycleTests(unittest.IsolatedAsyncioTestCase):
         main = import_fresh('main')
         for name in (
             'handler_bot', 'handler_callbacks', 'handler_group', 'handler_offer',
-            'handler_rental', 'handler_sympas', 'handler_relatives',
+            'handler_rental', 'handler_evening', 'handler_sympas', 'handler_relatives',
             'handler_universal_offer', 'handler_service_booking',
         ):
             module = types.ModuleType(name)
@@ -92,7 +92,10 @@ class CommandMenuTests(unittest.IsolatedAsyncioTestCase):
         bot = types.SimpleNamespace(get_my_commands=get, set_my_commands=set_commands)
         for _ in range(2):
             await main.register_personal_commands(bot)
-        self.assertEqual([c.command for c in menus['all_private_chats']], ['ya', 'myoffers', 'bookings', 'requests', 'offers'])
+        self.assertEqual(
+            [c.command for c in menus['all_private_chats']],
+            ['ya', 'myoffers', 'bookings', 'requests', 'offers', 'videovote', 'groups'],
+        )
         self.assertEqual([c.command for c in menus['default']], ['ya'])
 
 

@@ -2187,18 +2187,21 @@ class ApiBotGroup(ApiBotGroupMixin, APIView):
 
     def post(self, request):
         try:
-            if 'pin_cards_after' in request.data:
+            if 'pin_cards_after' in request.data or 'groups_after' in request.data:
                 self.check_data(request, require_chat_id=False)
+                cursor = 'pin_cards_after' if 'pin_cards_after' in request.data else 'groups_after'
                 try:
-                    after = int(request.data['pin_cards_after'])
+                    after = int(request.data[cursor])
                     if not 0 <= after < 2 ** 63:
                         raise ValueError
                 except (TypeError, ValueError, OverflowError):
                     raise ServiceException('Неверный курсор')
-                cards = TgGroup.objects.filter(
-                    pk__gt=after, pin_message_id__isnull=False, type__in=('group', 'supergroup'),
-                ).order_by('pk').values('pk', 'chat_id', 'pin_message_id')[:100]
-                return Response(data=list(cards), status=status.HTTP_200_OK)
+                groups = TgGroup.objects.filter(pk__gt=after, type__in=('group', 'supergroup')).order_by('pk')
+                if cursor == 'pin_cards_after':
+                    page = groups.filter(pin_message_id__isnull=False).values('pk', 'chat_id', 'pin_message_id')
+                else:
+                    page = groups.values('pk', 'chat_id')
+                return Response(data=list(page[:100]), status=status.HTTP_200_OK)
             self.check_data(request)
             if 'chat_instance' in request.data:
                 from .group_chat_instances import bind_group

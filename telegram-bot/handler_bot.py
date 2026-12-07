@@ -6,6 +6,7 @@
 # любого сообщения
 
 import re, redis
+from html import escape
 from urllib.parse import urlparse
 from uuid import UUID
 
@@ -14,7 +15,9 @@ from aiogram.types import Message, CallbackQuery, ContentType,  \
                             MessageOriginUser, MessageOriginHiddenUser, MessageOriginChat, MessageOriginChannel, \
                             InlineKeyboardMarkup, InlineKeyboardButton, \
                             BufferedInputFile, LinkPreviewOptions
-from aiogram.enums import ChatType
+from aiogram.enums import ChatMemberStatus, ChatType
+from aiogram.exceptions import (TelegramAPIError, TelegramBadRequest, TelegramForbiddenError,
+                                TelegramMigrateToChat, TelegramNotFound)
 from aiogram.fsm.context import FSMContext
 from aiogram.filters import Command, StateFilter, CommandStart, CommandObject
 from aiogram.fsm.state import StatesGroup, State
@@ -397,6 +400,82 @@ async def cmd_video_vote(message: Message, state: FSMContext = None):
     qr = await Misc.get_qrcode({'username': 'videovote'}, share_url)
     await message.answer_photo(
         BufferedInputFile(qr.getvalue(), filename=qr.name), caption=caption, reply_markup=keyboard,
+    )
+
+
+@router.message(StateFilter(None), Command("groups"))
+async def cmd_groups(message: Message, state: FSMContext = None):
+    if message.chat.type != ChatType.PRIVATE:
+        keyboard = InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text='Открыть личный чат', url=f'https://t.me/{bot_data.username}'),
+        ]])
+        await message.answer('Отправьте /groups в личном чате с ботом.', reply_markup=keyboard)
+        return
+
+    heading = '<b>Группы с ботом</b>'
+    pages = [heading]
+    cursor = 0
+    while True:
+        status, groups = await Misc.api_request(
+            path='/api/bot/group', method='post',
+            json={'tg_token': settings.TOKEN, 'groups_after': cursor},
+        )
+        if status != 200 or not isinstance(groups, list):
+            await message.answer(Misc.MSG_ERROR_API)
+            return
+        if not groups:
+            break
+
+        for group in groups:
+            chat_id = group['chat_id']
+            try:
+                bot_member = await bot.get_chat_member(chat_id, bot.id)
+                if not _is_group_member(bot_member):
+                    continue
+                chat = await bot.get_chat(chat_id)
+                if chat.type not in (ChatType.GROUP, ChatType.SUPERGROUP):
+                    continue
+                if not chat.username:
+                    member = await bot.get_chat_member(chat_id, message.from_user.id)
+                    if not _is_group_member(member):
+                        continue
+            except (TelegramBadRequest, TelegramForbiddenError, TelegramMigrateToChat, TelegramNotFound):
+                continue
+            except TelegramAPIError:
+                await message.answer(Misc.MSG_ERROR_API)
+                return
+
+            title = html.quote(chat.title)
+            if chat.username:
+                line = f'<a href="https://t.me/{chat.username}">{title}</a>'
+            elif chat.type == ChatType.SUPERGROUP and chat.pinned_message:
+                channel_id = -chat.id - 1_000_000_000_000
+                line = f'<a href="https://t.me/c/{channel_id}/{chat.pinned_message.message_id}">{title}</a>'
+            elif chat.invite_link and (
+                member.status == ChatMemberStatus.CREATOR
+                or (member.status == ChatMemberStatus.ADMINISTRATOR and member.can_invite_users)
+            ):
+                line = f'<a href="{escape(chat.invite_link)}">{title}</a>'
+            else:
+                line = f'{title} — найдите группу по названию в списке чатов'
+            if len(pages[-1]) + len(line) + 1 > 3500:
+                pages.append(heading)
+            pages[-1] += f'\n{line}'
+
+        if len(groups) < 100:
+            break
+        cursor = groups[-1]['pk']
+
+    if pages == [heading]:
+        await message.answer('Доступных групп с ботом пока нет.')
+        return
+    for page in pages:
+        await message.answer(page, parse_mode='HTML', link_preview_options=LinkPreviewOptions(is_disabled=True))
+
+
+def _is_group_member(member):
+    return member.status in (ChatMemberStatus.CREATOR, ChatMemberStatus.ADMINISTRATOR, ChatMemberStatus.MEMBER) or (
+        member.status == ChatMemberStatus.RESTRICTED and member.is_member
     )
 
 
@@ -1233,6 +1312,7 @@ commands_dict = {
     'my_usage': cmd_my_usage,
     'vpn_dashboard': cmd_vpn_dashboard,
     'videovote': cmd_video_vote,
+    'groups': cmd_groups,
     'connect_friend': cmd_connect_friend,
     'getowned': cmd_getowned,
     'offer': cmd_offer,

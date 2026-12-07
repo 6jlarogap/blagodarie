@@ -267,6 +267,9 @@ def install_dependency_stubs(stub_common=True):
 
     enums = types.ModuleType('aiogram.enums')
     enums.ChatType = ChatTypeStub
+    enums.ChatMemberStatus = types.SimpleNamespace(
+        CREATOR='creator', ADMINISTRATOR='administrator', MEMBER='member', RESTRICTED='restricted',
+    )
     enums.ParseMode = types.SimpleNamespace(HTML='HTML')
     sys.modules['aiogram.enums'] = enums
 
@@ -277,7 +280,11 @@ def install_dependency_stubs(stub_common=True):
     exceptions = types.ModuleType('aiogram.exceptions')
     exceptions.TelegramBadRequest = TelegramBadRequestStub
     exceptions.TelegramForbiddenError = TelegramForbiddenErrorStub
+    exceptions.TelegramAPIError = type('TelegramAPIError', (Exception,), {})
+    exceptions.TelegramMigrateToChat = type('TelegramMigrateToChat', (exceptions.TelegramAPIError,), {})
+    exceptions.TelegramNotFound = type('TelegramNotFound', (exceptions.TelegramAPIError,), {})
     exceptions.TelegramNetworkError = TelegramNetworkErrorStub
+    exceptions.TelegramRetryAfter = type('TelegramRetryAfter', (Exception,), {})
     sys.modules['aiogram.exceptions'] = exceptions
 
     fsm_context = types.ModuleType('aiogram.fsm.context')
