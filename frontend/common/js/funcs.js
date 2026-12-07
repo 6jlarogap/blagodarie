@@ -105,6 +105,17 @@
     var match = /^([mg])_(-?\d{1,20})$/.exec(startParam);
     var groupCard = /^p_[1-9]\d{0,18}(?:_[a-f0-9]{32})?$/.test(startParam);
     var eveningEvent = /^e_([1-9]\d{0,19})$/.exec(startParam);
+    var offerMap = window.location.pathname === '/offer/';
+    var participantMapLaunch = offerMap && params.get('participant_map') === '1' && params.get('mini_app') === '1';
+    if (eveningEvent || (participantMapLaunch && /^[1-9]\d{0,19}$/.test(params.get('evening_event') || ''))) {
+      auth_launch_source = 'ссылка на ивент';
+    } else if (groupCard || match || (offerMap && (params.get('group_card') === '1' ||
+        /^-?\d{1,20}$/.test(params.get('chat_id') || ''))) ||
+        (window.location.pathname === '/graph/' && /^-?\d{1,20}$/.test(params.get('tgr') || ''))) {
+      auth_launch_source = 'группа';
+    } else if (!startParam && participantMapLaunch && !params.has('chat_id') && !params.has('evening_event')) {
+      auth_launch_source = 'личная карта';
+    }
     if (!match && !groupCard && !eveningEvent) {
       if (startParam || window.location.pathname !== '/' || !webApp || !webApp.initData) return false;
       var root = typeof document !== 'undefined' && document.documentElement;
@@ -137,7 +148,15 @@
   var telegram_auth_stage = 'sdk';
   var auth_started = Date.now(), auth_request_at = null, auth_response_at = null;
   var auth_url = '', auth_status = null, auth_result = 'pending';
+  var auth_launch_source = null;
+  var auth_script_src = document.currentScript && document.currentScript.src;
+  var auth_script_url = auth_script_src && new URL(auth_script_src, window.location.origin);
+  var auth_release = auth_script_url && auth_script_url.pathname === '/common/js/funcs.js' &&
+    /^(?:[0-9a-f]{12}|[0-9a-f]{40})$/.exec(auth_script_url.searchParams.get('v') || '');
   var authdata_token_pending = false;
+  var auth_content_type = null;
+  var auth_body_kind = null;
+
   async function authenticate_telegram_web_app() {
     var webApp = await telegram_web_app();
     if (!webApp) {
@@ -171,18 +190,32 @@
       auth_response_at = Date.now();
       auth_status = Number(response.status) || null;
       auth_result = 'response';
+      var contentType = response.headers && response.headers.get('Content-Type');
+      if (contentType) {
+        var mime = contentType.split(';', 1)[0].trim().toLowerCase();
+        auth_content_type = /^(application\/(?:json|problem\+json|octet-stream)|text\/(?:html|plain|json))$/.test(mime)
+          ? mime : 'other';
+      }
       if (!response.ok) {
         var status = Number(response.status);
         var errorCode = status >= 100 && status <= 599 ? 'auth_http_' + status : 'auth_http_error';
         if (status === 400) {
           try {
-            var error = await response.json();
+            auth_body_kind = 'unreadable';
+            var body = await response.text();
+            auth_body_kind = !body.trim() ? 'empty'
+              : auth_content_type === 'text/html' || /^\s*<(?:!doctype\s+html\b|html\b)/i.test(body)
+                ? 'html' : 'invalid-or-non-json';
+            var error = JSON.parse(body);
             if (error && typeof error.message === 'string') {
               if (error.message === 'Неверный запрос') errorCode = 'auth_invalid';
               else if (error.message === 'Неверный запрос, данные не прошли проверку на hash') errorCode = 'auth_hash_invalid';
               else if (error.message === 'Неверный запрос, данные авторизации устарели') errorCode = 'auth_expired';
               else if (error.message === 'Нельзя автоматически подтвердить повреждённый ожидающий профиль') errorCode = 'auth_pending_profile';
               else if (error.message === 'В системе не определен TELEGRAM_BOT_TOKEN') errorCode = 'auth_configuration';
+              auth_body_kind = errorCode === 'auth_http_400' ? 'json-other-message' : 'json-known-message';
+            } else if (auth_body_kind !== 'empty') {
+              auth_body_kind = 'json-other-shape';
             }
           } catch (e) {}
         }
@@ -254,12 +287,17 @@
     var initLength = webApp && typeof webApp.initData === 'string' ? webApp.initData.length : 0;
     return [
       'Этап: ' + window.get_telegram_auth_stage(),
+      'Время UTC: ' + new Date(auth_request_at === null ? auth_started : auth_request_at).toISOString(),
+      'Релиз: ' + (auth_release ? auth_release[0] : 'неизвестно'),
+      'Запуск: ' + (auth_launch_source || 'неизвестно'),
       'Время: ' + (Date.now() - auth_started) + ' мс',
       'Запрос начат: ' + (auth_request_at === null ? 'нет' : (auth_request_at - auth_started) + ' мс'),
       'Ответ получен: ' + (auth_response_at === null ? 'нет' : (auth_response_at - auth_started) + ' мс'),
       'Адрес: ' + (auth_url || 'ещё не определён'),
       'Запрос: ' + (auth_request_at !== null && auth_response_at === null && auth_result === 'pending' ? 'ожидает ответ' : auth_result),
       'HTTP: ' + (auth_status || 'нет'),
+      'Content-Type: ' + (auth_content_type || 'нет'),
+      'Тело HTTP 400: ' + (auth_body_kind || 'нет'),
       'Telegram SDK: ' + (webApp ? 'есть' : 'нет'),
       'initData: ' + (initLength ? 'есть, длина ' + initLength : 'нет'),
       'Сеть: ' + (window.navigator && typeof window.navigator.onLine === 'boolean' ? (window.navigator.onLine ? 'online' : 'offline') : 'неизвестно'),
