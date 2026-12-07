@@ -39,6 +39,86 @@ async function authRequest(host) {
   return requests;
 }
 
+async function authFailure(message, expected, options = {}) {
+  const storage = { getItem: () => null, setItem: () => {} };
+  const window = {
+    location: new URL(options.url || 'https://2.27.167.172/?mini_app=1'),
+    Telegram: { WebApp: {
+      initData: 'signed-init-data',
+      initDataUnsafe: { user: { id: 7000000421 }, start_param: options.startParam },
+    } },
+    localStorage: storage,
+    sessionStorage: storage,
+    history: { replaceState() {} },
+  };
+  const document = { cookie: '', title: '', head: {}, createElement: () => ({}), addEventListener() {}, getElementById: () => null };
+  if (options.script) document.currentScript = { src: options.script };
+  const timestamp = '2026-12-07T10:11:12.345Z';
+  class FixedDate extends Date {
+    static now() { return Date.parse(timestamp); }
+  }
+  const response = new Response(options.body === undefined ? JSON.stringify({ message }) : options.body, {
+    status: 400,
+    headers: options.headers || { 'Content-Type': 'application/json' },
+  });
+  let fetchCount = 0;
+  vm.runInNewContext(source, {
+    window, document, URL, URLSearchParams, Date: FixedDate,
+    fetch: async () => {
+      fetchCount++;
+      return response;
+    },
+  });
+  assert.equal(await window.check_auth(), null);
+  assert.equal(window.telegram_web_app_auth_error, expected);
+  assert.equal(fetchCount, 1);
+  assert.equal(response.bodyUsed, true);
+  const diagnostic = window.get_telegram_auth_diagnostics();
+  assert.ok(diagnostic.includes('Время UTC: ' + timestamp));
+  assert.ok(diagnostic.includes('HTTP: 400'));
+  assert.ok(diagnostic.includes('Content-Type: ' + (options.mime || 'application/json')));
+  assert.ok(diagnostic.includes('Тело HTTP 400: ' + (options.kind ||
+    (expected === 'auth_http_400' ? 'json-other-message' : 'json-known-message'))));
+  assert.ok(diagnostic.includes('Запуск: ' + (options.launch || 'неизвестно')));
+  assert.ok(diagnostic.includes('Релиз: ' + (options.release || 'неизвестно')));
+  for (const sentinel of ['signed-init-data', '7000000421', 'raw-server-token', '7712345', 'private-query', 'private-hash']) {
+    assert.ok(!diagnostic.includes(sentinel));
+  }
+}
+
+for (const [message, code] of [
+  ['Неверный запрос', 'auth_invalid'],
+  ['Неверный запрос, данные не прошли проверку на hash', 'auth_hash_invalid'],
+  ['Неверный запрос, данные авторизации устарели', 'auth_expired'],
+  ['В системе не определен TELEGRAM_BOT_TOKEN', 'auth_configuration'],
+  ['unrecognized server error', 'auth_http_400'],
+]) await authFailure(message, code);
+
+await authFailure('raw-server-token', 'auth_http_400', {
+  url: 'https://doverabot.ru/offer/?participant_map=1&evening_event=7712345&mini_app=1&x=private-query#private-hash',
+  startParam: 'e_7712345',
+  script: 'https://doverabot.ru/common/js/funcs.js?v=128e98067e81&x=private-query',
+  release: '128e98067e81',
+  launch: 'ссылка на ивент',
+  headers: { 'Content-Type': 'Application/JSON; charset=utf-8' },
+});
+for (const [query, launch] of [
+  ['participant_map=1&mini_app=1&evening_event=7712345', 'ссылка на ивент'],
+  ['group_card=1&mini_app=1', 'группа'],
+  ['participant_map=1&mini_app=1', 'личная карта'],
+]) await authFailure('raw-server-token', 'auth_http_400', {
+  url: 'https://doverabot.ru/offer/?' + query,
+  launch,
+  script: 'https://doverabot.ru/common/js/funcs.js?v=raw-server-token',
+});
+for (const [body, headers, mime, kind] of [
+  ['[]', { 'Content-Type': 'application/problem+json' }, 'application/problem+json', 'json-other-shape'],
+  ['', {}, 'text/plain', 'empty'],
+  ['<!doctype html><p>raw-server-token</p>', { 'Content-Type': 'text/html' }, 'text/html', 'html'],
+  ['raw-server-token', { 'Content-Type': 'application/raw-server-token' }, 'other', 'invalid-or-non-json'],
+  [new Uint8Array([33]), {}, 'нет', 'invalid-or-non-json'],
+]) await authFailure(null, 'auth_http_400', { body, headers, mime, kind });
+
 for (const [host, expected] of [
   ['doverabot.ru', 'https://doverabot.ru/auth/telegram/'],
   ['map.doverabot.ru', 'https://map.doverabot.ru/auth/telegram/'],
@@ -65,6 +145,7 @@ async function authStages(withToken = false) {
   assert.equal(window.get_telegram_auth_stage(), withToken ? 'redeem' : 'request');
   const snapshot = window.get_telegram_auth_diagnostics();
   assert.match(snapshot, /Запрос: ожидает ответ/);
+  assert.match(snapshot, /HTTP: нет\nContent-Type: нет\nТело HTTP 400: нет/);
   assert.match(snapshot, /https:\/\/doverabot.ru\/auth\/telegram\//);
   assert.ok(!snapshot.includes('fake'));
   finishResponse({ ok: true, json: () => new Promise(resolve => { finishBody = resolve; }) });
