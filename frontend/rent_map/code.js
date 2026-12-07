@@ -415,8 +415,105 @@
       minZoom: state.groupMapMode ? -1 : 0,
       minNativeZoom: 0,
       maxZoom: 19,
-      attribution: '&copy; OpenStreetMap'
+      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
     }).addTo(state.map);
+    if (state.groupMapMode) initOsmVenues(state.map);
+  }
+
+  function initOsmVenues(map) {
+    const leaflet = window.L;
+    map.createPane('osmVenues').style.zIndex = '399';
+    const layer = leaflet.layerGroup().addTo(map);
+    const label = 'Площадка для мероприятий';
+    const icon = leaflet.divIcon({
+      className: 'osm-venue-marker',
+      iconSize: [48, 48],
+      iconAnchor: [24, 24],
+      html: '<span style="display:block;width:18px;height:18px;margin:15px;box-sizing:border-box;border:3px solid #553278;border-radius:50%;background:#fff" aria-hidden="true"></span>'
+    });
+    const cache = new Map();
+    let shownKey = '';
+    let timer;
+    let loading = false;
+    let nextRequestAt = 0;
+
+    function viewport() {
+      if (map.getZoom() < 14) return '';
+      const bounds = map.getBounds();
+      const south = Math.max(-90, Math.floor(bounds.getSouth() * 50) / 50);
+      const north = Math.min(90, Math.ceil(bounds.getNorth() * 50) / 50);
+      const west = Math.floor(bounds.getWest() * 50) / 50;
+      const east = Math.ceil(bounds.getEast() * 50) / 50;
+      return [south, leaflet.Util.wrapNum(west, [-180, 180]), north,
+        leaflet.Util.wrapNum(east, [-180, 180], true)].map(value => value.toFixed(2)).join(',');
+    }
+
+    function show(bounds, elements) {
+      const center = map.getCenter().lng;
+      const key = `${bounds}/${Math.floor((center + 180) / 360)}`;
+      if (key === shownKey) return;
+      layer.clearLayers();
+      for (const venue of elements) {
+        const point = venue.type === 'node' ? venue : venue.center;
+        if (!Number.isFinite(point?.lat) || !Number.isFinite(point?.lon)) continue;
+        const name = typeof venue.tags?.name === 'string' ? venue.tags.name.trim() : '';
+        const popup = document.createElement('div');
+        const title = document.createElement('strong');
+        title.textContent = name || label;
+        const source = document.createElement('div');
+        source.textContent = name ? `${label} · OpenStreetMap` : 'OpenStreetMap';
+        popup.append(title, source);
+        const lon = point.lon + 360 * Math.round((center - point.lon) / 360);
+        leaflet.marker([point.lat, lon], { pane: 'osmVenues', icon, alt: name || label, title: name || label })
+          .bindPopup(popup).addTo(layer);
+      }
+      shownKey = key;
+    }
+
+    function update() {
+      clearTimeout(timer);
+      const bounds = viewport();
+      const cached = cache.get(bounds);
+      if (cached?.expires > Date.now()) {
+        show(bounds, cached.elements);
+        return;
+      }
+      if (shownKey) {
+        layer.clearLayers();
+        shownKey = '';
+      }
+      if (!bounds || loading) return;
+      timer = setTimeout(async () => {
+        if (viewport() !== bounds) return;
+        loading = true;
+        nextRequestAt = Date.now() + 4000;
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 12000);
+        try {
+          const query = `[out:json][timeout:5];nwr["amenity"="events_venue"](${bounds});out center 200;`;
+          const response = await fetch(`https://maps.mail.ru/osm/tools/overpass/api/interpreter?data=${encodeURIComponent(query)}`, {
+            credentials: 'omit', referrerPolicy: 'no-referrer', signal: controller.signal
+          });
+          if (!response.ok) return;
+          const data = await response.json();
+          if (!Array.isArray(data.elements) || data.remark) return;
+          const elements = data.elements.slice(0, 200);
+          cache.delete(bounds);
+          cache.set(bounds, { elements, expires: Date.now() + 300000 });
+          if (cache.size > 8) cache.delete(cache.keys().next().value);
+          if (viewport() === bounds) show(bounds, elements);
+        } catch {
+          // The base map and its other layers stay available while Overpass is unavailable.
+        } finally {
+          clearTimeout(timeout);
+          loading = false;
+          if (viewport() !== bounds) update();
+        }
+      }, Math.max(750, nextRequestAt - Date.now()));
+    }
+
+    map.on('moveend', update);
+    update();
   }
 
   function clearMarkers() {
@@ -1060,6 +1157,7 @@
   function renderServiceOwnPoint() {
     if (state.serviceOwnMarker && state.map) state.map.removeLayer(state.serviceOwnMarker);
     state.serviceOwnMarker = null;
+    if (state.groupEveningVisible && el.meetupFilter && el.meetupFilter.value === 'excluded') return;
     if (!state.groupEveningVisible && state.groupMapMode && state.loadedGroupParams && state.loadedGroupParams.scope === 'custom') return;
     var coords = serviceCoordinates(state.serviceOwnPoint);
     if (!coords || !state.map) return;
@@ -2303,11 +2401,13 @@
       eveningFitDone = false;
       fitEveningBounds(eveningBounds);
     };
-    meetupFilter.addEventListener('change', reloadMeetupSelection);
+    el.meetupFilter = meetupFilter;
+    meetupFilter.addEventListener('change', function () {
+      renderServiceOwnPoint();
+      return reloadMeetupSelection();
+    });
     meetupOwnStatus.addEventListener('change', reloadMeetupSelection);
     meetupFilter.hidden = meetupOwnStatus.hidden = true;
-    el.profilePointMenu.appendChild(meetupFilter);
-    el.profilePointMenu.appendChild(meetupOwnStatus);
     el.profilePointMenu.appendChild(meetupAdd);
     var eveningActive = false, eveningBotUsername = '';
     var eveningMarkers = [], eveningTimer, eveningRequest = 0, eveningOwn = false, eveningOwnCoords = null, eveningBot;
@@ -2417,8 +2517,7 @@
       return eveningBot;
     }
     function eveningControls() {
-      el.eveningEdit.hidden = !eveningActive || !eveningChatId || !state.auth || !state.auth.auth_token;
-      setText(el.eveningEdit.firstElementChild || el.eveningEdit, 'Я здесь');
+      el.eveningEdit.hidden = true;
       meetupAdd.hidden = !eveningActive || !state.auth || !state.auth.auth_token;
       meetupReminder.hidden = !eveningActive || !eveningBotUsername || !meetupData || !meetupData.assignment;
       var botStart = 'https://t.me/' + encodeURIComponent(eveningBotUsername) + '?start=';
@@ -2434,7 +2533,11 @@
       return loadEvening();
     }
 
-    function meetupCard(place, mine, params, request) {
+    function eveningEventIcon(place) {
+      return eveningPointIcon(place, ' evening-event' + (place.liked ? ' evening-event-liked' : ''));
+    }
+
+    function meetupCard(place, mine, params, request, marker) {
       var card = document.createElement('div');
       var heading = document.createElement('strong');
       heading.textContent = place.title || place.address;
@@ -2447,7 +2550,8 @@
       var status = document.createElement('p');
       status.setAttribute('role', 'status');
       var actions = document.createElement('div');
-      if (mine) status.textContent = { enabled: 'Включён', disabled: 'Выключен', archived: 'В архиве' }[place.status] || '';
+      var placeStatus = mine ? { enabled: 'Включён', disabled: 'Выключен', archived: 'В архиве' }[place.status] || '' : '';
+      status.textContent = placeStatus;
       card.appendChild(actions);
       card.appendChild(status);
       function addAction(label, action, fields, pressed) {
@@ -2463,6 +2567,9 @@
             openMeetupPointPicker(place);
             return;
           }
+          var likeAction = action === 'place' && fields.mark === 'liked';
+          if (likeAction) fields.value = !place.liked;
+          var hadFocus = document.activeElement === button;
           Array.from(actions.children).forEach(function (control) { control.disabled = true; });
           try {
             var response = await serviceAuthRequest('/api/group/evening/meetups/', {
@@ -2470,11 +2577,24 @@
                 mine && action === 'place' ? { mine: true } : {})
             });
             if (!response.ok) throw new Error('write failed');
-            if (request === eveningRequest && eveningActive) await loadEvening();
+            if (request !== eveningRequest || !eveningActive) return;
+            var marks = response.data || {};
+            var liked = typeof marks.liked === 'boolean' ? marks.liked : fields.value;
+            if (likeAction && (meetupFilter.value !== 'liked' || liked) &&
+                (typeof marks.excluded !== 'boolean' || marks.excluded === Boolean(place.excluded))) {
+              place.liked = liked;
+              marker.setIcon(eveningEventIcon(place));
+              button.setAttribute('aria-pressed', String(liked));
+              status.textContent = placeStatus;
+            } else {
+              await loadEvening();
+              return;
+            }
           } catch (error) {
             status.textContent = 'Не удалось сохранить изменение. Повторите попытку.';
-            Array.from(actions.children).forEach(function (control) { control.disabled = false; });
           }
+          Array.from(actions.children).forEach(function (control) { control.disabled = false; });
+          if (hadFocus && document.activeElement === document.body && button.isConnected) button.focus({ preventScroll: true });
         });
         actions.appendChild(button);
       }
@@ -2487,17 +2607,43 @@
         addAction('Архивировать', 'archive');
         addAction('Изменить место', 'move');
       }
-      if (eveningBotUsername && place.approved === true && (!mine || place.status === 'enabled')) {
-        var shareUrl = 'https://t.me/' + encodeURIComponent(eveningBotUsername) + '?startapp=e_' + encodeURIComponent(place.id);
+      if (place.approved === true && (!mine || place.status === 'enabled')) {
         var link = document.createElement('a');
         link.className = 'button secondary';
         link.textContent = 'Поделиться ивентом';
-        link.href = 'https://t.me/share/url?url=' + encodeURIComponent(shareUrl);
         link.target = '_blank';
         link.rel = 'noopener';
         link.style.minHeight = '48px';
         bindMeetupBotLink(link);
+        function setShareLink() {
+          var shareUrl = 'https://t.me/' + encodeURIComponent(eveningBotUsername) + '?startapp=e_' + encodeURIComponent(place.id);
+          link.href = 'https://t.me/share/url?url=' + encodeURIComponent(shareUrl);
+          link.hidden = false;
+        }
         actions.appendChild(link);
+        if (eveningBotUsername) {
+          setShareLink();
+        } else {
+          link.hidden = true;
+          var retry = document.createElement('button');
+          retry.type = 'button';
+          retry.className = 'button secondary';
+          retry.hidden = false;
+          retry.textContent = link.textContent;
+          retry.addEventListener('click', async function () {
+            retry.disabled = true;
+            await loadEveningBot();
+            retry.disabled = false;
+            if (eveningBotUsername) {
+              setShareLink();
+              retry.hidden = true;
+              link.focus();
+            } else {
+              retry.textContent = 'Ссылка недоступна. Повторить';
+            }
+          });
+          actions.appendChild(retry);
+        }
       }
       return card;
     }
@@ -2804,6 +2950,9 @@
           var sharedMarker = null;
           var places = meetupData ? meetupData.events : [];
           if (sharedPlace) places = [sharedPlace].concat(places.filter(function (place) { return String(place.id) !== String(sharedPlace.id); }));
+          var assignment = filter === 'all' && meetupData && meetupData.assignment;
+          var assignedCoords = assignment ? serviceCoordinates(assignment) : null;
+          var assignmentOnEvent = false;
           if (places.length) places.forEach(function (place) {
             var isSharedEvent = sharedPlace === place && place.approved === true;
             if (!isSharedEvent && mine && meetupOwnStatus.value !== 'all' && place.status !== meetupOwnStatus.value) return;
@@ -2811,10 +2960,17 @@
             if (!isSharedEvent && filter === 'liked' && !place.liked) return;
             var coords = serviceCoordinates(place);
             if (!coords) return;
+            var assignedEvent = assignedCoords && place.approved === true && !place.excluded &&
+              assignment.id != null && String(assignment.id) === String(place.id) &&
+              assignedCoords[0] === coords[0] && assignedCoords[1] === coords[1];
+            if (assignedEvent) assignmentOnEvent = true;
             bounds.push(coords);
             var marker = window.L.marker(coords, {
-              title: place.title || place.address, icon: eveningPointIcon(place, ' evening-event')
-            }).addTo(state.map).bindPopup(meetupCard(place, mine, isSharedEvent ? { shared: true } : params, request));
+              pane: assignedEvent ? ownPointPane() : 'markerPane',
+              title: place.title || place.address,
+              icon: eveningEventIcon(place)
+            }).addTo(state.map);
+            marker.bindPopup(meetupCard(place, mine, isSharedEvent ? { shared: true } : params, request, marker));
             eveningMarkers.push(marker);
             if (isSharedEvent) sharedMarker = marker;
           });
@@ -2840,10 +2996,8 @@
             }
             return;
           }
-          if (meetupData && meetupData.assignment && filter === 'all') {
-            var assignment = meetupData.assignment;
-            var assignedCoords = serviceCoordinates(assignment);
-            if (assignedCoords) {
+          if (assignment) {
+            if (assignedCoords && !assignmentOnEvent) {
               bounds.push(assignedCoords);
               var assignedAddress = document.createElement('p');
               assignedAddress.textContent = assignment.address;
@@ -2864,6 +3018,7 @@
             if (!coords || (Number.isFinite(expires) && expires <= now)) return;
             if (Number.isFinite(expires)) next = Math.min(next, expires - now);
             var own = point.is_self === true;
+            if (own && filter === 'excluded') return;
             var popup = document.createElement('div');
             var title = document.createElement('p');
             title.textContent = own ? 'Вы' : point.label || point.name || 'Место на вечер';
@@ -3146,7 +3301,12 @@
         sources.querySelectorAll('input').forEach(function (input) { input.checked = displayed.includes(input.value); });
       }
     });
-    document.body.appendChild(sources);
+    var filters = document.createElement('div');
+    filters.className = 'group-map-filters';
+    filters.appendChild(sources);
+    filters.appendChild(meetupFilter);
+    filters.appendChild(meetupOwnStatus);
+    document.body.appendChild(filters);
     el.groupPointsRetry.addEventListener('click', function () { return loadGroupPoints(true); });
     if (!state.map) { el.groupLoadProgress.hidden = true; setMapError('Карта недоступна. Откройте карту повторно.'); return; }
     var profilePromise = state.auth && state.auth.auth_token && state.auth.user_uuid ? loadProfile() : Promise.resolve(false);

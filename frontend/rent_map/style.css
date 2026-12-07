@@ -1139,7 +1139,7 @@ h2 {
 .profile-point-menu p { margin: 6px 0 0; }
 .profile-point-menu > [hidden] { display: none !important; }
 
-.group-map-sources {
+.group-map-filters {
   position: fixed;
   z-index: 840;
   top: calc(12px + max(env(safe-area-inset-top, 0px), (var(--tg-safe-area-inset-top, 0px) + var(--tg-content-safe-area-inset-top, 0px))));
@@ -1151,8 +1151,15 @@ h2 {
   pointer-events: none;
 }
 
-.map-point-picking .group-map-sources { display: none; }
+.map-point-picking .group-map-filters { display: none; }
 
+.group-map-filters > select {
+  display: block;
+  max-width: 100%;
+  margin: 6px 0 0 auto;
+  pointer-events: auto;
+}
+.group-map-filters > select[hidden] { display: none; }
 .group-map-sources summary {
   width: fit-content;
   min-width: 48px;
@@ -1263,6 +1270,7 @@ h2 {
 .group-map-mode #groupSphereMenu:not([hidden]) { top: calc(64px + max(env(safe-area-inset-top, 0px), (var(--tg-safe-area-inset-top, 0px) + var(--tg-content-safe-area-inset-top, 0px)))); display: grid; justify-items: start; padding: 8px; background: white; }
 .group-map-mode #groupSphereMenu button { min-height: 48px; min-width: 48px; text-align: left; }
 .group-map-mode .leaflet-popup-content .button { min-height: 48px; }
+.group-map-mode .leaflet-popup-content .button[hidden] { display: none; }
 .group-map-mode #groupSphereStatus { position: absolute; z-index: 1; top: 60%; left: 50%; transform: translateX(-50%); background: white; }
 .group-map-mode #groupLoadProgress:not([hidden]) {
   position: fixed;
@@ -1369,6 +1377,10 @@ h2 {
 .group-map-mode .evening-event .service-participant-avatar,
 .group-map-mode .evening-event .service-participant-avatar img,
 .group-map-mode .evening-event .service-participant-fallback { border-radius: 0; }
+.group-map-mode .evening-event-liked {
+  outline: 2px solid #176b4b;
+  box-shadow: 0 0 0 3px #e4f3f0, 0 0 12px 5px #176b4b;
+}
 .group-map-mode.evening-picking .leaflet-marker-pane,
 .group-map-mode.evening-picking .leaflet-popup-pane { display: block; }
 
