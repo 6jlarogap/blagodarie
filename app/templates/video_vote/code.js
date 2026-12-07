@@ -251,15 +251,51 @@
     }
   }
 
+  const voteNotice = get("vote-notice");
+  let voteNoticeAccepted = false;
+  let choiceToConfirm = null;
+
+  function canVote() {
+    return !pendingVote && !accessDenied && snapshot?.status === "live";
+  }
+
+  function castVote(choice) {
+    changeEvent("votes/", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ choice }),
+    }, "Голос принят.");
+  }
+
   for (const button of voteButtons) {
     button.addEventListener("click", () => {
-      changeEvent("votes/", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ choice: button.dataset.choice }),
-      }, "Голос принят.");
+      if (!canVote() || voteNotice.open) return;
+      const { choice } = button.dataset;
+      if (voteNoticeAccepted) {
+        castVote(choice);
+      } else {
+        choiceToConfirm = choice;
+        get("vote-notice-choice").textContent = `Ваш выбор — «${labels[choice]}».`;
+        voteNotice.showModal();
+      }
     });
   }
+
+  get("vote-notice-cancel").addEventListener("click", () => voteNotice.close());
+  voteNotice.addEventListener("close", () => {
+    if (!voteNotice.open) choiceToConfirm = null;
+  });
+  get("vote-notice-confirm").addEventListener("click", () => {
+    if (!voteNotice.open) return;
+    const choice = choiceToConfirm;
+    voteNotice.close();
+    if (!canVote()) {
+      get("vote-status").textContent = "Голосование сейчас недоступно.";
+      return;
+    }
+    voteNoticeAccepted = true;
+    castVote(choice);
+  });
 
   get("cancel").addEventListener("click", (event) => {
     changeEvent(`votes/${Number(event.currentTarget.dataset.second)}/`, { method: "DELETE" }, "Голос отменён.");
