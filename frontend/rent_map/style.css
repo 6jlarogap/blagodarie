@@ -207,6 +207,28 @@ h2 {
 .map-status:empty {
   display: none;
 }
+.map-error-copy-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.map-error-copy-row > button {
+  min-width: 48px;
+  min-height: 48px;
+  pointer-events: auto;
+  white-space: normal;
+}
+.map-error-body {
+  max-height: min(25dvh, 12rem);
+  overflow: auto;
+  overscroll-behavior: contain;
+  pointer-events: auto;
+  touch-action: pan-y;
+  user-select: text;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 
 .fallback-map {
   height: 100%;
@@ -1136,7 +1158,13 @@ h2 {
 .profile-point-button svg circle { fill: white; stroke: none; }
 .profile-point-menu { position: fixed; top: calc(64px + env(safe-area-inset-top)); right: calc(12px + env(safe-area-inset-right)); bottom: auto; width: min(280px, calc(100vw - 32px)); max-height: min(28dvh, 220px); overflow-y: auto; padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: white; box-shadow: 0 4px 14px rgba(24,38,33,.2); }
 .profile-point-menu button { min-height: 48px; width: 100%; margin-block: 3px; }
-.profile-point-menu p { margin: 6px 0 0; }
+.profile-point-menu p, .profile-point-menu > #profilePointInfo { margin: 6px 0 0; }
+.profile-point-menu > #profilePointInfo:has(.map-error-copy-row) {
+  order: -1;
+  padding: 8px;
+  border-radius: 6px;
+  background: white;
+}
 .profile-point-menu > [hidden] { display: none !important; }
 
 .group-map-filters {

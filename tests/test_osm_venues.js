@@ -84,15 +84,30 @@ async function run() {
   zoom = 14;
   moveEnd();
   const goaFetch = startFetch();
-  assert.equal(requests[0].query, '[out:json][timeout:5];nwr["amenity"="events_venue"](15.68,73.70,15.70,73.72);out center 200;');
+  const bounds = '(15.68,73.70,15.70,73.72)';
+  assert.equal(requests[0].query, '[out:json][timeout:5];(' +
+    `nwr["amenity"="events_venue"]${bounds};nwr["amenity"="community_centre"]${bounds};` +
+    `nwr["amenity"="arts_centre"]${bounds};nwr["leisure"="dance"]${bounds};` +
+    `nwr["shop"="massage"]${bounds};nwr["amenity"="cafe"]["events_venue"="yes"]${bounds};` +
+    ');out center 200;');
   const goana = { type: 'node', id: 11387504720, lat: 15.6807635, lon: 73.7076085, tags: { name: 'Goana' } };
   const untrustedName = '<img src=x onerror=alert(1)>';
+  const otherVenues = [
+    [{ amenity: 'community_centre' }, 'Общественный центр'],
+    [{ amenity: 'arts_centre' }, 'Центр искусств'],
+    [{ leisure: 'dance' }, 'Танцевальный зал'],
+    [{ shop: 'massage' }, 'Массажный салон'],
+    [{ amenity: 'cafe', events_venue: 'yes' }, 'Кафе с мероприятиями'],
+  ];
   respond(requests[0], [goana, { type: 'way', center: { lat: 15.689, lon: 73.71 } },
-    { type: 'relation', center: { lat: 15.69, lon: 73.715 }, tags: { name: untrustedName } }]);
+    { type: 'relation', center: { lat: 15.69, lon: 73.715 }, tags: { name: untrustedName } },
+    ...otherVenues.map(([tags], id) => ({ type: 'node', id: id + 1, lat: 15.685, lon: 73.705, tags })),
+    { ...goana }]);
   await goaFetch;
-  assert.deepEqual(markers.map(marker => marker.point), [[goana.lat, goana.lon], [15.689, 73.71], [15.69, 73.715]]);
+  assert.deepEqual(markers.slice(0, 3).map(marker => marker.point),
+    [[goana.lat, goana.lon], [15.689, 73.71], [15.69, 73.715]]);
   assert.deepEqual(markers.map(marker => marker.popup.children[0].textContent),
-    ['Goana', 'Площадка для мероприятий', untrustedName]);
+    ['Goana', 'Площадка для мероприятий', untrustedName, ...otherVenues.map(([, label]) => label)]);
   assert.equal(markers[0].popup.children[1].textContent, 'Площадка для мероприятий · OpenStreetMap');
 
   west += 0.0005;
@@ -100,7 +115,7 @@ async function run() {
   moveEnd();
   assert.equal(requests.length, 1);
   assert.equal(timers.size, 0);
-  assert.equal(markers.length, 3);
+  assert.equal(markers.length, 3 + otherVenues.length);
 
   west += 1;
   east += 1;

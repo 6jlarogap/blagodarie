@@ -212,18 +212,23 @@
   }
 
   function appendMapErrorCopy(node) {
-    var first = node.firstChild, last = node.lastChild;
-    if (!first) return;
-    var errorText = Array.from(node.childNodes).map(function (child) { return child.textContent; }).join('\n');
+    var children = Array.from(node.childNodes);
+    if (!children.length) return;
+    var errorText = children.map(function (child) { return child.textContent; }).join('\n');
+    var copyRow = document.createElement('div');
+    copyRow.className = 'map-error-copy-row';
+    var errorBody = document.createElement('div');
+    errorBody.className = 'map-error-body';
+    errorBody.setAttribute('tabindex', '0');
+    errorBody.setAttribute('role', 'region');
+    errorBody.setAttribute('aria-label', 'Текст ошибки');
+    node.textContent = '';
+    children.forEach(function (child) { errorBody.appendChild(child); });
     var copyError = document.createElement('button');
     copyError.type = 'button';
     copyError.className = 'button secondary';
-    copyError.textContent = '⧉';
-    copyError.style.display = 'block';
-    copyError.style.pointerEvents = 'auto';
-    copyError.title = 'Скопировать текст ошибки';
-    copyError.setAttribute('aria-label', copyError.title);
-    copyError.style.minWidth = copyError.style.minHeight = '48px';
+    copyError.textContent = 'Скопировать текст ошибки';
+    copyError.setAttribute('aria-label', copyError.textContent);
     var copyStatus = document.createElement('span');
     copyStatus.setAttribute('role', 'status');
     copyError.addEventListener('click', async function () {
@@ -234,8 +239,7 @@
       } catch (error) {}
       var selection = window.getSelection();
       var range = document.createRange();
-      range.setStartBefore(first);
-      range.setEndAfter(last);
+      range.selectNodeContents(errorBody);
       selection.removeAllRanges();
       selection.addRange(range);
       try {
@@ -247,8 +251,10 @@
       } catch (error) {}
       copyStatus.textContent = 'Скопируйте выделенный текст.';
     });
-    node.appendChild(copyError);
-    node.appendChild(copyStatus);
+    copyRow.appendChild(copyError);
+    copyRow.appendChild(copyStatus);
+    node.appendChild(copyRow);
+    node.appendChild(errorBody);
   }
 
   function setMapError(message) {
@@ -424,7 +430,14 @@
     const leaflet = window.L;
     map.createPane('osmVenues').style.zIndex = '399';
     const layer = leaflet.layerGroup().addTo(map);
-    const label = 'Площадка для мероприятий';
+    const categories = [
+      ['Площадка для мероприятий', { amenity: 'events_venue' }],
+      ['Общественный центр', { amenity: 'community_centre' }],
+      ['Центр искусств', { amenity: 'arts_centre' }],
+      ['Танцевальный зал', { leisure: 'dance' }],
+      ['Массажный салон', { shop: 'massage' }],
+      ['Кафе с мероприятиями', { amenity: 'cafe', events_venue: 'yes' }],
+    ];
     const icon = leaflet.divIcon({
       className: 'osm-venue-marker',
       iconSize: [48, 48],
@@ -453,9 +466,18 @@
       const key = `${bounds}/${Math.floor((center + 180) / 360)}`;
       if (key === shownKey) return;
       layer.clearLayers();
+      const seen = new Set();
       for (const venue of elements) {
         const point = venue.type === 'node' ? venue : venue.center;
         if (!Number.isFinite(point?.lat) || !Number.isFinite(point?.lon)) continue;
+        if (Number.isSafeInteger(venue.id)) {
+          const id = `${venue.type}/${venue.id}`;
+          if (seen.has(id)) continue;
+          seen.add(id);
+        }
+        const category = categories.find(([, tags]) =>
+          Object.entries(tags).every(([tag, value]) => venue.tags?.[tag] === value));
+        const [label] = category || categories[0];
         const name = typeof venue.tags?.name === 'string' ? venue.tags.name.trim() : '';
         const popup = document.createElement('div');
         const title = document.createElement('strong');
@@ -490,7 +512,11 @@
         const controller = new AbortController();
         const timeout = setTimeout(() => controller.abort(), 12000);
         try {
-          const query = `[out:json][timeout:5];nwr["amenity"="events_venue"](${bounds});out center 200;`;
+          const selectors = categories.map(([, tags]) => {
+            const filters = Object.entries(tags).map(([key, value]) => `["${key}"="${value}"]`).join('');
+            return `nwr${filters}(${bounds});`;
+          });
+          const query = `[out:json][timeout:5];(${selectors.join('')});out center 200;`;
           const response = await fetch(`https://maps.mail.ru/osm/tools/overpass/api/interpreter?data=${encodeURIComponent(query)}`, {
             credentials: 'omit', referrerPolicy: 'no-referrer', signal: controller.signal
           });
@@ -3018,7 +3044,6 @@
             if (!coords || (Number.isFinite(expires) && expires <= now)) return;
             if (Number.isFinite(expires)) next = Math.min(next, expires - now);
             var own = point.is_self === true;
-            if (own && filter === 'excluded') return;
             var popup = document.createElement('div');
             var title = document.createElement('p');
             title.textContent = own ? 'Вы' : point.label || point.name || 'Место на вечер';
