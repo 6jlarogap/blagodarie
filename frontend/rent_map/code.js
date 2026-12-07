@@ -1183,8 +1183,6 @@
   function renderServiceOwnPoint() {
     if (state.serviceOwnMarker && state.map) state.map.removeLayer(state.serviceOwnMarker);
     state.serviceOwnMarker = null;
-    if (state.groupEveningVisible && el.meetupFilter && el.meetupFilter.value === 'excluded') return;
-    if (!state.groupEveningVisible && state.groupMapMode && state.loadedGroupParams && state.loadedGroupParams.scope === 'custom') return;
     var coords = serviceCoordinates(state.serviceOwnPoint);
     if (!coords || !state.map) return;
     var duplicateMeeting = state.serviceParticipantsMode && state.serviceParticipantRoster &&
@@ -2382,17 +2380,19 @@
     meetupAdd.className = 'button secondary';
     meetupAdd.textContent = 'Добавить ивент';
     meetupAdd.hidden = true;
+    function openMeetupBotLink(href) {
+      var webApp = window.Telegram && window.Telegram.WebApp;
+      if (!webApp || typeof webApp.openTelegramLink !== 'function') return false;
+      try {
+        webApp.openTelegramLink(href);
+        return true;
+      } catch (error) {
+        return false;
+      }
+    }
     function bindMeetupBotLink(link) {
       link.addEventListener('click', function (event) {
-        var webApp = window.Telegram && window.Telegram.WebApp;
-        if (webApp && typeof webApp.openTelegramLink === 'function') {
-          try {
-            webApp.openTelegramLink(link.href);
-            event.preventDefault();
-          } catch (error) {
-            // Keep the link available through browser navigation.
-          }
-        }
+        if (openMeetupBotLink(link.href)) event.preventDefault();
       });
     }
     meetupAdd.addEventListener('click', function () { openMeetupPointPicker(); });
@@ -2654,6 +2654,7 @@
           var retry = document.createElement('button');
           retry.type = 'button';
           retry.className = 'button secondary';
+          retry.style.minHeight = '48px';
           retry.hidden = false;
           retry.textContent = link.textContent;
           retry.addEventListener('click', async function () {
@@ -2663,7 +2664,7 @@
             if (eveningBotUsername) {
               setShareLink();
               retry.hidden = true;
-              link.focus();
+              if (!openMeetupBotLink(link.href)) link.focus();
             } else {
               retry.textContent = 'Ссылка недоступна. Повторить';
             }
@@ -3044,6 +3045,8 @@
             if (!coords || (Number.isFinite(expires) && expires <= now)) return;
             if (Number.isFinite(expires)) next = Math.min(next, expires - now);
             var own = point.is_self === true;
+            var profileCoords = own && state.serviceOwnMarker && serviceCoordinates(state.serviceOwnPoint);
+            if (profileCoords && profileCoords.join(',') === coords.join(',')) return;
             var popup = document.createElement('div');
             var title = document.createElement('p');
             title.textContent = own ? 'Вы' : point.label || point.name || 'Место на вечер';

@@ -182,11 +182,12 @@ class MeetupsAPI(RentalVisibilityMixin, APIView):
                 return profiles
             if action == 'create':
                 return self.create(request, actor, data)
+            owners = Q(owner_id__in=profiles.values('user_id'))
             if data.get('scope') == 'custom' and not (data.get('sources') or data.get('group_ids')):
-                profiles = profiles.none()
-            return self.public_action(request, actor, action, data, MeetupEvent.objects.filter(
-                owner_id__in=profiles.values('user_id'),
-            ))
+                owners = Q(owner_id__in=[])
+            elif action in ('state', 'place'):
+                owners |= Q(owner=actor, enabled=True)
+            return self.public_action(request, actor, action, data, MeetupEvent.objects.filter(owners))
         if action == 'mine':
             hidden_ids = self.rental_mistrust_owner_ids(actor)
             owned = MeetupEvent.objects.filter(owner=actor).annotate(
