@@ -92,6 +92,8 @@ class GroupMapAPI(RentalVisibilityMixin, APIView):
                 eligible |= Q(user_id__in=visitors)
             if 'personal' in sources:
                 eligible |= personal
+                if profiles_only:
+                    eligible |= Q(user_id=user.pk)
             if 'all' in sources:
                 eligible = ~eligible
         if viewer_id is not None:
