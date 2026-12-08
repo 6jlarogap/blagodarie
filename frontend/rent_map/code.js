@@ -2626,45 +2626,6 @@
         });
         actions.appendChild(button);
       }
-      if (place.approved === true && (!mine || place.status === 'enabled')) {
-        var link = document.createElement('a');
-        link.className = 'button secondary';
-        link.textContent = 'Поделиться ивентом';
-        link.target = '_blank';
-        link.rel = 'noopener';
-        link.style.minHeight = '48px';
-        bindMeetupBotLink(link);
-        function setShareLink() {
-          var shareUrl = 'https://t.me/' + encodeURIComponent(eveningBotUsername) + '?startapp=e_' + encodeURIComponent(place.id);
-          link.href = 'https://t.me/share/url?url=' + encodeURIComponent(shareUrl);
-          link.hidden = false;
-        }
-        actions.appendChild(link);
-        if (eveningBotUsername) {
-          setShareLink();
-        } else {
-          link.hidden = true;
-          var retry = document.createElement('button');
-          retry.type = 'button';
-          retry.className = 'button secondary';
-          retry.style.minHeight = '48px';
-          retry.hidden = false;
-          retry.textContent = link.textContent;
-          retry.addEventListener('click', async function () {
-            retry.disabled = true;
-            await loadEveningBot();
-            retry.disabled = false;
-            if (eveningBotUsername) {
-              setShareLink();
-              retry.hidden = true;
-              if (!openMeetupBotLink(link.href)) link.focus();
-            } else {
-              retry.textContent = 'Ссылка недоступна. Повторить';
-            }
-          });
-          actions.appendChild(retry);
-        }
-      }
       if (!mine || place.status === 'enabled') {
         addAction('Нравится', 'place', { mark: 'liked', value: !place.liked }, Boolean(place.liked));
         addAction('Исключить', 'place', { mark: 'excluded', value: !place.excluded }, Boolean(place.excluded));
@@ -2673,6 +2634,77 @@
         addAction(place.status === 'enabled' ? 'Выключить' : 'Включить', 'toggle', { value: place.status !== 'enabled' });
         addAction('Архивировать', 'archive');
         addAction('Изменить место', 'move');
+      }
+      var canPublish = (mine || place.owned === true) && place.approved === false &&
+        place.status !== 'archived' && place.enabled !== false;
+      if (canPublish || (place.approved === true && (!mine || place.status === 'enabled'))) {
+        var shareLabel = 'Поделиться ивентом';
+        var shareIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V3m-5 5 5-5 5 5M5 12v8a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-8"/></svg>';
+        var link = document.createElement('a');
+        link.className = 'button secondary service-share';
+        link.setAttribute('aria-label', shareLabel);
+        link.title = shareLabel;
+        link.innerHTML = shareIcon;
+        link.target = '_blank';
+        link.rel = 'noopener';
+        bindMeetupBotLink(link);
+        function setShareLink() {
+          var shareUrl = 'https://t.me/' + encodeURIComponent(eveningBotUsername) + '?startapp=e_' + encodeURIComponent(place.id);
+          link.href = 'https://t.me/share/url?url=' + encodeURIComponent(shareUrl);
+          link.hidden = false;
+        }
+        actions.appendChild(link);
+        if (eveningBotUsername && !canPublish) {
+          setShareLink();
+        } else {
+          link.hidden = true;
+          var retry = document.createElement('button');
+          retry.type = 'button';
+          retry.className = link.className;
+          retry.setAttribute('aria-label', shareLabel);
+          retry.title = shareLabel;
+          retry.innerHTML = shareIcon;
+          retry.hidden = false;
+          retry.addEventListener('click', async function () {
+            if (request !== eveningRequest || !eveningActive || retry.disabled) return;
+            if (canPublish && !window.confirm('Опубликовать ивент? Его смогут увидеть участники с доступом к встрече.')) return;
+            Array.from(actions.children).forEach(function (control) { control.disabled = true; });
+            try {
+              if (!eveningBotUsername) await loadEveningBot();
+              if (request !== eveningRequest || !eveningActive) return;
+              if (!eveningBotUsername) {
+                status.textContent = 'Ссылка недоступна. Повторите попытку.';
+                return;
+              }
+              var publishing = canPublish;
+              if (publishing) {
+                var response = await serviceAuthRequest('/api/group/evening/meetups/', {
+                  method: 'POST', json: Object.assign({}, params, { action: 'toggle', event_id: place.id, value: true })
+                });
+                if (!response.ok) throw new Error('publish failed');
+                if (request !== eveningRequest || !eveningActive) return;
+                place.approved = true;
+                place.status = 'enabled';
+                canPublish = false;
+                marker.setIcon(eveningEventIcon(place));
+              }
+              setShareLink();
+              status.textContent = publishing && mine ? 'Включён' : placeStatus;
+              retry.hidden = true;
+              if (openMeetupBotLink(link.href)) {
+                if (publishing) void loadEvening();
+              } else {
+                if (publishing) link.addEventListener('click', function () { void loadEvening(); }, { once: true });
+                link.focus();
+              }
+            } catch (error) {
+              status.textContent = 'Не удалось опубликовать ивент. Повторите попытку.';
+            } finally {
+              Array.from(actions.children).forEach(function (control) { control.disabled = false; });
+            }
+          });
+          actions.appendChild(retry);
+        }
       }
       return card;
     }

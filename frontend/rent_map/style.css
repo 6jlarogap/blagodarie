@@ -870,6 +870,7 @@ h2 {
 
 .service-map-links a { color: var(--teal-dark); font-weight: 700; }
 .service-share { width: 48px; min-height: 48px; padding: 0; }
+.service-share[hidden] { display: none; }
 .service-share svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .service-map-links a[hidden] { display: none; }
 .service-map-links a[aria-current="page"] { text-decoration: underline; text-underline-offset: 3px; }
