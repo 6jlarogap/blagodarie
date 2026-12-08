@@ -104,7 +104,7 @@
     }
     var match = /^([mg])_(-?\d{1,20})$/.exec(startParam);
     var groupCard = /^p_[1-9]\d{0,18}(?:_[a-f0-9]{32})?$/.test(startParam);
-    var eveningEvent = /^e_([1-9]\d{0,19})$/.exec(startParam);
+    var eveningEvent = /^e_([1-9]\d{0,19})(?:_([a-f0-9]{64}))?$/.exec(startParam);
     var offerMap = window.location.pathname === '/offer/';
     var participantMapLaunch = offerMap && params.get('participant_map') === '1' && params.get('mini_app') === '1';
     if (eveningEvent || (participantMapLaunch && /^[1-9]\d{0,19}$/.test(params.get('evening_event') || ''))) {
@@ -136,11 +136,20 @@
       ? (domainHost ? 'https://doverabot.ru/offer/' : '/offer/')
       : (domainHost ? 'https://doverabot.ru/graph/' : '/graph/'), window.location.origin);
     if (window.location.origin === target.origin && window.location.pathname === target.pathname &&
-        params.get(routeKey) === routeValue && (!eveningEvent || params.get('evening_event') === eveningEvent[1])) return false;
+        params.get(routeKey) === routeValue && (!eveningEvent || (params.get('evening_event') === eveningEvent[1] &&
+          params.get('share_token') === (eveningEvent[2] || null)))) return false;
     target.searchParams.set(routeKey, routeValue);
     if (eveningEvent) target.searchParams.set('evening_event', eveningEvent[1]);
+    if (eveningEvent && eveningEvent[2]) target.searchParams.set('share_token', eveningEvent[2]);
     target.searchParams.set('mini_app', '1');
     target.hash = window.location.hash;
+    if (eveningEvent && webApp && webApp.initData) {
+      var fragment = new URLSearchParams(target.hash.slice(1));
+      if (!fragment.get('tgWebAppData')) {
+        fragment.set('tgWebAppData', webApp.initData);
+        target.hash = fragment.toString();
+      }
+    }
     window.location.replace(target.toString());
     return true;
   }

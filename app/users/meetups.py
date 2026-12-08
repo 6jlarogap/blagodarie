@@ -9,7 +9,7 @@ from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.db.models import Count, F, Q
 from django.utils import timezone
-from django.utils.crypto import constant_time_compare
+from django.utils.crypto import constant_time_compare, salted_hmac
 from rest_framework.exceptions import NotAuthenticated, NotFound, PermissionDenied, ValidationError as APIValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -56,13 +56,21 @@ def event_data(event):
     }
 
 
+def event_share_token(event):
+    return salted_hmac('meetup-event-share', f'{event.pk}:{event.owner_id}', algorithm='sha256').hexdigest()
+
+
 def map_event_data(event, request):
     try:
         photo = event.owner.profile.choose_thumb(request, put_default_avatar=True)
     except Profile.DoesNotExist:
         photo = ''
-    return dict(event_data(event), title=event.title or event.address, status=event.status,
-                owned=event.owner_id == request.user.pk, photo_url=photo, pending=not event.approved)
+    owned = event.owner_id == request.user.pk
+    data = dict(event_data(event), title=event.title or event.address, status=event.status,
+                owned=owned, photo_url=photo, pending=not event.approved)
+    if owned and not event.approved and not event.archived:
+        data['share_token'] = event_share_token(event)
+    return data
 
 
 def notify_owners(event_ids):
@@ -104,8 +112,12 @@ class MeetupsAPI(RentalVisibilityMixin, APIView):
             ]})
         if request.query_params.get('action') == 'shared':
             event = self.shared_event(request, actor, request.query_params)
+            if not (event.approved and event.enabled):
+                return Response({'event': dict(
+                    event_data(event), title=event.title or event.address, read_only=True,
+                )})
             mark = MeetupPlaceMark.objects.filter(user=actor, event=event).first()
-            return Response({'event': self.public_event_data(event, request, mark)})
+            return Response({'event': dict(self.public_event_data(event, request, mark), read_only=False)})
         if 'target_uuid' in request.query_params:
             return self.person(actor, request.query_params)
         action = 'mine' if request.query_params.get('action') == 'mine' else 'state'
@@ -125,7 +137,10 @@ class MeetupsAPI(RentalVisibilityMixin, APIView):
             current = self.current_assignment(actor, events)
             return Response({'assignment': event_data(current.event if current else None)})
         if action == 'place' and data.get('shared') is True:
-            return self.place(actor, self.shared_event(request, actor, data), data)
+            event = self.shared_event(request, actor, data)
+            if not (event.approved and event.enabled):
+                raise NotFound()
+            return self.place(actor, event, data)
         if action in ('person', 'person_state'):
             return self.person(actor, data, write=action == 'person')
         return self.group_action(request, actor, action, data)
@@ -137,18 +152,22 @@ class MeetupsAPI(RentalVisibilityMixin, APIView):
 
     def shared_event(self, request, actor, data):
         event_id = self.event_id(data)
+        event = MeetupEvent.objects.filter(pk=event_id, archived=False).select_related('owner__profile').first()
+        if not event:
+            raise NotFound()
+        if event.owner_id == actor.pk:
+            return event
         group_ids = ','.join(map(str, self.member_groups(actor).values_list('chat_id', flat=True)))
         profiles = GroupMapAPI().map_data(
             request, actor, {'scope': 'custom', 'sources': 'mine,personal', 'group_ids': group_ids},
-            profiles_only=True, members_only=True,
+            profiles_only=True, members_only=True, require_viewer_point=False,
         )
-        if isinstance(profiles, Response):
+        if isinstance(profiles, Response) or not profiles.filter(user_id=event.owner_id).exists():
             raise NotFound()
-        event = MeetupEvent.objects.filter(
-            pk=event_id, approved=True, enabled=True, archived=False, owner_id__in=profiles.values('user_id'),
-        ).select_related('owner__profile').first()
-        if not event:
-            raise NotFound()
+        if not event.approved:
+            token = data.get('share_token')
+            if not isinstance(token, str) or not constant_time_compare(token, event_share_token(event)):
+                raise NotFound()
         return event
 
     @staticmethod
@@ -196,7 +215,8 @@ class MeetupsAPI(RentalVisibilityMixin, APIView):
             marks = {mark.event_id: mark for mark in MeetupPlaceMark.objects.filter(user=actor, event__owner=actor)}
             return Response({'events': [
                 dict(event_data(event), title=event.title or event.address, status=event.status, approved=event.approved,
-                     enabled=event.enabled, count=event.count, liked=bool(event.pk in marks and marks[event.pk].liked),
+                     enabled=event.enabled, count=event.count,
+                 share_token=event_share_token(event) if not event.approved and not event.archived else None, liked=bool(event.pk in marks and marks[event.pk].liked),
                      excluded=bool(event.pk in marks and marks[event.pk].excluded))
                 for event in owned.order_by('pk')
             ]})
@@ -221,8 +241,7 @@ class MeetupsAPI(RentalVisibilityMixin, APIView):
     def public_action(self, request, actor, action, data, events):
         events = events.filter(approved=True).exclude(archived=True)
         if action == 'place':
-            if 'scope' in data:
-                events = events.filter(enabled=True)
+            events = events.filter(enabled=True)
             event = MeetupEvent.objects.filter(pk=self.event_id(data), archived=False).filter(
                 Q(pk__in=events.values('pk')) | Q(owner=actor, enabled=True, approved=False),
             ).first()

@@ -21,7 +21,7 @@ class GroupMapAPI(RentalVisibilityMixin, APIView):
     def get(self, request):
         return self.map_data(request, request.user, request.query_params)
 
-    def map_data(self, request, user, params, profiles_only=False, members_only=False):
+    def map_data(self, request, user, params, profiles_only=False, members_only=False, *, require_viewer_point=True):
         scope = params.get('scope')
         if scope is not None and not isinstance(scope, str):
             return Response({'detail': 'Invalid scope.'}, status=400)
@@ -96,7 +96,7 @@ class GroupMapAPI(RentalVisibilityMixin, APIView):
         if viewer_id is not None:
             eligible |= Q(user_id=viewer_id)
         if profiles_only:
-            if not Profile.objects.filter(
+            if require_viewer_point and not Profile.objects.filter(
                 user=user, latitude__range=(-90, 90), longitude__range=(-180, 180),
             ).exists():
                 return Profile.objects.none()

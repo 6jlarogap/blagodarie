@@ -2333,7 +2333,9 @@
 
   async function initGroupMode(chatId, groupCard = false) {
     var personalEntry = !groupCard && !chatId;
-    var sharedEveningEvent = new URLSearchParams(window.location.search).get('evening_event');
+    var entryParams = new URLSearchParams(window.location.search);
+    var sharedEveningEvent = entryParams.get('evening_event');
+    var sharedEveningToken = entryParams.get('share_token');
     state.groupMapMode = true;
     state.groupChatId = chatId;
     state.groupScope = personalEntry ? 'personal' : 'source';
@@ -2577,6 +2579,11 @@
       }
       var status = document.createElement('p');
       status.setAttribute('role', 'status');
+      if (params.shared && place.read_only) {
+        status.textContent = 'Ивент выключен. Выбрать его сейчас нельзя.';
+        card.appendChild(status);
+        return card;
+      }
       var actions = document.createElement('div');
       var placeStatus = mine ? { enabled: 'Включён', disabled: 'Выключен', archived: 'В архиве' }[place.status] || '' : '';
       status.textContent = placeStatus;
@@ -2635,9 +2642,7 @@
         addAction('Архивировать', 'archive');
         addAction('Изменить место', 'move');
       }
-      var canPublish = (mine || place.owned === true) && place.approved === false &&
-        place.status !== 'archived' && place.enabled !== false;
-      if (canPublish || (place.approved === true && (!mine || place.status === 'enabled'))) {
+      if (place.status !== 'archived' && (place.approved === true || place.share_token)) {
         var shareLabel = 'Поделиться ивентом';
         var shareIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V3m-5 5 5-5 5 5M5 12v8a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-8"/></svg>';
         var link = document.createElement('a');
@@ -2649,12 +2654,13 @@
         link.rel = 'noopener';
         bindMeetupBotLink(link);
         function setShareLink() {
-          var shareUrl = 'https://t.me/' + encodeURIComponent(eveningBotUsername) + '?startapp=e_' + encodeURIComponent(place.id);
+          var start = 'e_' + place.id + (place.share_token ? '_' + place.share_token : '');
+          var shareUrl = 'https://t.me/' + encodeURIComponent(eveningBotUsername) + '?startapp=' + encodeURIComponent(start);
           link.href = 'https://t.me/share/url?url=' + encodeURIComponent(shareUrl);
           link.hidden = false;
         }
         actions.appendChild(link);
-        if (eveningBotUsername && !canPublish) {
+        if (eveningBotUsername) {
           setShareLink();
         } else {
           link.hidden = true;
@@ -2667,7 +2673,6 @@
           retry.hidden = false;
           retry.addEventListener('click', async function () {
             if (request !== eveningRequest || !eveningActive || retry.disabled) return;
-            if (canPublish && !window.confirm('Опубликовать ивент? Его смогут увидеть участники с доступом к встрече.')) return;
             Array.from(actions.children).forEach(function (control) { control.disabled = true; });
             try {
               if (!eveningBotUsername) await loadEveningBot();
@@ -2676,29 +2681,12 @@
                 status.textContent = 'Ссылка недоступна. Повторите попытку.';
                 return;
               }
-              var publishing = canPublish;
-              if (publishing) {
-                var response = await serviceAuthRequest('/api/group/evening/meetups/', {
-                  method: 'POST', json: Object.assign({}, params, { action: 'toggle', event_id: place.id, value: true })
-                });
-                if (!response.ok) throw new Error('publish failed');
-                if (request !== eveningRequest || !eveningActive) return;
-                place.approved = true;
-                place.status = 'enabled';
-                canPublish = false;
-                marker.setIcon(eveningEventIcon(place));
-              }
               setShareLink();
-              status.textContent = publishing && mine ? 'Включён' : placeStatus;
+              status.textContent = placeStatus;
               retry.hidden = true;
-              if (openMeetupBotLink(link.href)) {
-                if (publishing) void loadEvening();
-              } else {
-                if (publishing) link.addEventListener('click', function () { void loadEvening(); }, { once: true });
-                link.focus();
-              }
+              if (!openMeetupBotLink(link.href)) link.focus();
             } catch (error) {
-              status.textContent = 'Не удалось опубликовать ивент. Повторите попытку.';
+              status.textContent = 'Ссылка недоступна. Повторите попытку.';
             } finally {
               Array.from(actions.children).forEach(function (control) { control.disabled = false; });
             }
@@ -2976,7 +2964,9 @@
           overlayChat ? loadEveningOffers(overlayChat, request) : [], loadEveningBot(),
           serviceAuthRequest('/api/group/evening/meetups/', { params: mine ? { action: 'mine' } : params }).catch(function () {}),
           overlayChat && groupLoad,
-          selectedEvent ? serviceAuthRequest('/api/group/evening/meetups/', { params: { action: 'shared', event_id: selectedEvent } }).catch(function () {}) : null
+          selectedEvent ? serviceAuthRequest('/api/group/evening/meetups/', { params: Object.assign(
+            { action: 'shared', event_id: selectedEvent }, sharedEveningToken ? { share_token: sharedEveningToken } : {}
+          ) }).catch(function () {}) : null
         ]);
         var response = results[0];
         if (request !== eveningRequest || !eveningActive) return;
@@ -3015,7 +3005,7 @@
           var assignedCoords = assignment ? serviceCoordinates(assignment) : null;
           var assignmentOnEvent = false;
           if (places.length) places.forEach(function (place) {
-            var isSharedEvent = sharedPlace === place && place.approved === true;
+            var isSharedEvent = sharedPlace === place;
             if (!isSharedEvent && mine && meetupOwnStatus.value !== 'all' && place.status !== meetupOwnStatus.value) return;
             if (!isSharedEvent && !mine && Boolean(place.excluded) !== (filter === 'excluded')) return;
             if (!isSharedEvent && filter === 'liked' && !place.liked) return;
@@ -3382,28 +3372,28 @@
       setText(el.profilePointInfo, authCode === 'auth_expired' ? GROUP_MAP_AUTH_EXPIRED : authCode
         ? (authCode === 'auth_pending_profile' ? 'Не удалось подтвердить профиль Telegram (' : 'Не удалось войти (') +
           authCode + '). Закройте мини-приложение и откройте карту заново из Telegram.'
-        : 'Откройте карту из Telegram, чтобы изменить личную точку.');
+        : sharedEveningEvent ? 'Откройте ссылку на ивент в Telegram, чтобы увидеть его карточку.'
+          : 'Откройте карту из Telegram, чтобы изменить личную точку.');
       if (typeof window.get_telegram_auth_diagnostics === 'function') {
         var diagnostics = document.createElement('pre');
         diagnostics.textContent = window.get_telegram_auth_diagnostics();
         diagnostics.style.whiteSpace = 'pre-wrap';
         diagnostics.style.overflowWrap = 'anywhere';
         el.profilePointInfo.appendChild(diagnostics);
-        if (authCode) {
-          appendMapErrorCopy(el.profilePointInfo);
-        }
-        if (!state.profilePointMenuOpen) el.profilePointButton.click();
       }
+      appendMapErrorCopy(el.profilePointInfo);
+      if (!state.profilePointMenuOpen) el.profilePointButton.click();
     }
-    if (await profilePromise) {
+    var profileLoaded = await profilePromise;
+    if (sharedEveningEvent && state.auth && state.auth.auth_token) {
+      if (profileLoaded && state.serviceOwnPoint) await loadGroupPoints(true);
+      el.groupLoadProgress.hidden = true;
+      await openEvening();
+      return;
+    }
+    if (profileLoaded) {
       el.groupGraphLink.hidden = false;
       el.groupPeople.hidden = false;
-      if (sharedEveningEvent) {
-        if (state.serviceOwnPoint) await loadGroupPoints(true);
-        el.groupLoadProgress.hidden = true;
-        await openEvening();
-        return;
-      }
       if (state.serviceOwnPoint) {
         await loadGroupPoints(true);
         return;

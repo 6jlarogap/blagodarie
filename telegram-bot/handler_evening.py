@@ -59,8 +59,11 @@ def review_link(chat_id, event_id):
     return f'https://t.me/{me.bot_data.username}?start=eveningreview_{chat_id}_{event_id}'
 
 
-def share_event_button(event_id):
-    event_url = f'https://t.me/{me.bot_data.username}?startapp=e_{event_id}'
+def share_event_button(event):
+    start = f"e_{event['id']}"
+    if not event.get('approved') and event.get('share_token'):
+        start = f"{start}_{event['share_token']}"
+    event_url = f'https://t.me/{me.bot_data.username}?startapp={start}'
     return InlineKeyboardButton(text='Поделиться ивентом',
                                 url='https://t.me/share/url?' + urlencode({'url': event_url}))
 
@@ -112,14 +115,13 @@ async def mine(message, user, chat_id=None):
             text += ('\nВключено' if enabled else '\nВыключено') + f" · Назначений: {event['count']}"
             rows = [[button('Выключить' if enabled else 'Включить',
                             f"toggle:{event['id']}:{int(not enabled)}")]]
-            if enabled:
-                rows.append([share_event_button(event['id'])])
+            rows.append([share_event_button(event)])
             markup = keyboard(*rows)
         else:
             text += '\nНа одобрении.'
             if chat_id:
                 text += '\nСсылка для администратора:\n' + review_link(chat_id, event['id'])
-            markup = None
+            markup = keyboard([share_event_button(event)]) if event.get('share_token') else None
         await message.answer(text, reply_markup=markup)
 
 
@@ -202,7 +204,7 @@ async def submit(message, state):
         text += '\nСсылка для администратора группы:\n' + link
     rows = [[button('Мои события', 'mine')]]
     if event.get('published'):
-        rows.insert(0, [share_event_button(event['id'])])
+        rows.insert(0, [share_event_button(event)])
     await message.answer(text, reply_markup=keyboard(*rows))
     if not chat_id:
         return
