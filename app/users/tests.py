@@ -117,6 +117,23 @@ class TelegramMiniAppAuthPhotoTimeoutTests(TestCase):
         urlopen.assert_called_once()
         self.assertEqual(urlopen.call_args.kwargs['timeout'], 5)
 
+    @mock.patch('app.models.urllib.request.urlopen')
+    def test_auth_returns_token_when_downloaded_photo_is_invalid(self, urlopen):
+        photo_response = urlopen.return_value
+        photo_response.getcode.return_value = 200
+        photo_response.read.return_value = b'not an image'
+
+        response = self.client.post(
+            '/api/auth/telegram/',
+            data=urllib.parse.urlencode({'init_data': self.make_init_data()}),
+            content_type='application/x-www-form-urlencoded',
+        )
+
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertTrue(response.data['auth_token'])
+        self.assertFalse(Profile.objects.get(user_id=response.data['user_id']).photo)
+        photo_response.read.assert_called_once()
+
 
 @override_settings(TELEGRAM_BOT_TOKEN='123456:test-token')
 class TelegramPendingProfileTests(TestCase):

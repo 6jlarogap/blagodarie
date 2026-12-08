@@ -731,7 +731,11 @@ class ApiAuthTelegram(CreateUserMixin, TelegramApiMixin, FrontendMixin, ApiToken
         if photo_url:
             photo_changed = not previous or previous['photo'] != photo_url
             if not profile.photo or (not keep_user_data and photo_changed):
-                profile.put_photo_from_url(photo_url)
+                try:
+                    profile.put_photo_from_url(photo_url)
+                except ServiceException:
+                    # A Telegram avatar can fail image validation after download.
+                    pass
         result = dict(
             user_id=user.pk,
             user_uuid=str(user.profile.uuid),
