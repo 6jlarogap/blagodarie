@@ -21,12 +21,13 @@ class GroupMapAPI(RentalVisibilityMixin, APIView):
     def get(self, request):
         return self.map_data(request, request.user, request.query_params)
 
-    def map_data(self, request, user, params, profiles_only=False, members_only=False, *, require_viewer_point=True):
+    def map_data(self, request, user, params, profiles_only=False, members_only=False, *, require_viewer_point=True, require_profile_point=True):
         scope = params.get('scope')
         if scope is not None and not isinstance(scope, str):
             return Response({'detail': 'Invalid scope.'}, status=400)
         checklist = params.get('filters') == '1'
-        viewer_id = user.pk if checklist and (profiles_only or not params.get('profile_uuid')) else None
+        include_viewer = checklist and require_profile_point and (profiles_only or not params.get('profile_uuid'))
+        viewer_id = user.pk if include_viewer else None
         hidden_ids = self.rental_mistrust_owner_ids(user)
         telegram = Oauth.objects.filter(provider=Oauth.PROVIDER_TELEGRAM)
         groups = TgGroup.objects.filter(pk__in=telegram.filter(user=user).values('groups'))
@@ -100,7 +101,10 @@ class GroupMapAPI(RentalVisibilityMixin, APIView):
                 user=user, latitude__range=(-90, 90), longitude__range=(-180, 180),
             ).exists():
                 return Profile.objects.none()
-            return self.visible_points(Profile.objects.filter(eligible), hidden_ids, viewer_id)
+            profiles = Profile.objects.filter(eligible)
+            if not require_profile_point:
+                return profiles.filter(owner__isnull=True).exclude(user_id__in=hidden_ids)
+            return self.visible_points(profiles, hidden_ids, viewer_id)
         response = self.dataset(request, eligible, points_only=scope not in (None, 'source'), viewer_id=viewer_id)
         if 'nodes' in response.data:
             if launch_group_chat_id is not None:

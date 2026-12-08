@@ -2642,7 +2642,7 @@
         addAction('Архивировать', 'archive');
         addAction('Изменить место', 'move');
       }
-      if (place.status !== 'archived' && (place.approved === true || place.share_token)) {
+      if (place.status !== 'archived') {
         var shareLabel = 'Поделиться ивентом';
         var shareIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V3m-5 5 5-5 5 5M5 12v8a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-8"/></svg>';
         var link = document.createElement('a');
@@ -2654,7 +2654,7 @@
         link.rel = 'noopener';
         bindMeetupBotLink(link);
         function setShareLink() {
-          var start = 'e_' + place.id + (place.share_token ? '_' + place.share_token : '');
+          var start = 'e_' + place.id;
           var shareUrl = 'https://t.me/' + encodeURIComponent(eveningBotUsername) + '?startapp=' + encodeURIComponent(start);
           link.href = 'https://t.me/share/url?url=' + encodeURIComponent(shareUrl);
           link.hidden = false;
@@ -3011,7 +3011,7 @@
             if (!isSharedEvent && filter === 'liked' && !place.liked) return;
             var coords = serviceCoordinates(place);
             if (!coords) return;
-            var assignedEvent = assignedCoords && place.approved === true && !place.excluded &&
+            var assignedEvent = assignedCoords && !place.read_only && !place.excluded &&
               assignment.id != null && String(assignment.id) === String(place.id) &&
               assignedCoords[0] === coords[0] && assignedCoords[1] === coords[1];
             if (assignedEvent) assignmentOnEvent = true;

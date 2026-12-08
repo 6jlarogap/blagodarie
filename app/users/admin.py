@@ -14,13 +14,9 @@ from .models import (
 
 @admin.register(MeetupEvent)
 class MeetupEventAdmin(admin.ModelAdmin):
-    list_display = ('address', 'owner', 'group', 'approved', 'enabled')
-    list_filter = ('approved', 'enabled')
-    actions = ('approve',)
-
-    @admin.action(permissions=['change'], description='Approve and enable pending events')
-    def approve(self, request, queryset):
-        queryset.filter(approved=False).update(approved=True, enabled=True)
+    list_display = ('address', 'owner', 'group', 'enabled', 'archived')
+    list_filter = ('enabled', 'archived')
+    exclude = ('approved',)
 
 
 @admin.register(VpnServerRunway)

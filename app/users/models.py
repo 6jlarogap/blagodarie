@@ -3036,7 +3036,7 @@ class MeetupEvent(models.Model):
     def status(self):
         if self.archived:
             return 'archived'
-        return 'enabled' if self.approved and self.enabled else 'disabled'
+        return 'enabled' if self.enabled else 'disabled'
 
 
 class MeetupPlaceMark(models.Model):
