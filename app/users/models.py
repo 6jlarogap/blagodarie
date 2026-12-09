@@ -1260,7 +1260,7 @@ class TelegramApiMixin(object):
         url = '%s/bot%s/%s' % (self.API_TELEGRAM, settings.TELEGRAM_BOT_TOKEN, func)
         return url
 
-    def __make_request(self, url, parms):
+    def __request_result(self, url, parms):
         try:
             req = urllib.request.Request(
                 url,
@@ -1270,17 +1270,34 @@ class TelegramApiMixin(object):
             )
             with self.__urlopen(req) as response:
                 payload = json.loads(response.read().decode('utf-8'))
-            if not isinstance(payload, dict) or payload.get('ok') is not True:
-                return False
-            result = payload.get('result')
-            if url.endswith('/sendMediaGroup'):
-                return isinstance(result, list) and bool(result) and all(
-                    isinstance(item, dict) and type(item.get('message_id')) is int and item['message_id'] > 0
-                    for item in result
-                )
-            return isinstance(result, dict) and type(result.get('message_id')) is int and result['message_id'] > 0
+            if isinstance(payload, dict) and payload.get('ok') is True:
+                return payload.get('result')
         except (urllib.error.URLError, TimeoutError, OSError, ValueError, TypeError, AttributeError):
-            return False
+            return None
+
+    def __make_request(self, url, parms):
+        result = self.__request_result(url, parms)
+        if url.endswith('/sendMediaGroup'):
+            return isinstance(result, list) and bool(result) and all(
+                isinstance(item, dict) and type(item.get('message_id')) is int and item['message_id'] > 0
+                for item in result
+            )
+        return isinstance(result, dict) and type(result.get('message_id')) is int and result['message_id'] > 0
+
+    def prepare_location(self, user, telegram_uid, event):
+        if type(telegram_uid) is not int or str(telegram_uid) not in (self.__get_tg_ids(user) or ()):
+            return None
+        result = self.__request_result(self.__get_url_parms('savePreparedInlineMessage'), {
+            'user_id': telegram_uid,
+            'result': {
+                'type': 'location', 'id': event.public_id, 'title': event.title or event.address,
+                'latitude': event.latitude, 'longitude': event.longitude,
+            },
+            'allow_user_chats': True, 'allow_bot_chats': True,
+            'allow_group_chats': True, 'allow_channel_chats': True,
+        })
+        message_id = result.get('id') if isinstance(result, dict) else None
+        return message_id if isinstance(message_id, str) and message_id else None
 
 
     def send_location(self, user, latitude, longitude, reply_markup=None):

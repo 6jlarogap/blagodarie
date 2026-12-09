@@ -1370,7 +1370,8 @@ h2 {
 .meetup-place { border-top: 1px solid var(--line); padding-block: 8px; }
 .meetup-person { margin-block: 6px; }
 .meetup-mark { margin-inline-end: 6px; }
-.meetup-mark[aria-pressed="true"] {
+.meetup-mark[aria-pressed="true"],
+.meetup-card-actions .button[aria-pressed="true"] {
   background: var(--surface-muted);
   border-color: var(--teal);
   color: var(--teal-dark);

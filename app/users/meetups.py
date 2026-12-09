@@ -150,10 +150,10 @@ class MeetupsAPI(RentalVisibilityMixin, APIView):
             events = MeetupEvent.objects.exclude(owner_id__in=self.rental_mistrust_owner_ids(actor))
             current = self.current_assignment(actor, events)
             return Response({'assignment': event_data(current.event if current else None)})
-        if action in ('place', 'send_location') and data.get('shared') is True:
+        if action in ('place', 'send_location', 'share_location') and data.get('shared') is True:
             event = self.shared_event(request, actor, data)
-            if action == 'send_location':
-                return self.send_location(actor, event)
+            if action != 'place':
+                return self.location_action(actor, event, data)
             if not event.enabled:
                 raise NotFound()
             return self.place(actor, event, data)
@@ -193,9 +193,9 @@ class MeetupsAPI(RentalVisibilityMixin, APIView):
             raise APIValidationError('Explicit participation is required.')
         if action in ('create', 'move', 'archive') and not request.user.is_authenticated:
             raise NotAuthenticated()
-        if action in ('place', 'send_location') and data.get('mine') is True:
+        if action in ('place', 'send_location', 'share_location') and data.get('mine') is True:
             return self.public_action(request, actor, action, data, MeetupEvent.objects.filter(owner=actor))
-        if action in ('state', 'go', 'place', 'send_location', 'create'):
+        if action in ('state', 'go', 'place', 'send_location', 'share_location', 'create'):
             profiles = GroupMapAPI().map_data(
                 request, actor, data, profiles_only=True, members_only=True,
                 require_viewer_point=False, require_profile_point=False,
@@ -237,24 +237,29 @@ class MeetupsAPI(RentalVisibilityMixin, APIView):
             raise APIValidationError('Invalid event_id.')
         return int(event_id)
 
-    def send_location(self, actor, event):
+    def location_action(self, actor, event, data):
+        if data['action'] == 'share_location':
+            message_id = TelegramApiMixin().prepare_location(actor, data.get('telegram_user_id'), event)
+            if not message_id:
+                return Response({'detail': 'Не удалось подготовить точку для отправки.'}, status=502)
+            return Response({'prepared_message_id': message_id})
         if not send_assignment(actor, event):
             return Response({'detail': 'Не удалось отправить точку в Telegram.'}, status=502)
         return Response({'status': 'sent'})
 
     def public_action(self, request, actor, action, data, events):
         events = events.exclude(archived=True)
-        if action in ('place', 'send_location'):
+        if action in ('place', 'send_location', 'share_location'):
             candidates = events.filter(pk=self.event_id(data)).exclude(owner_id__in=self.rental_mistrust_owner_ids(actor))
-            if action == 'send_location':
+            if action != 'place':
                 candidates = candidates.filter(Q(enabled=True) | Q(owner=actor))
             else:
                 candidates = candidates.filter(enabled=True)
             event = candidates.first()
             if not event:
                 raise NotFound()
-            if action == 'send_location':
-                return self.send_location(actor, event)
+            if action != 'place':
+                return self.location_action(actor, event, data)
             return self.place(actor, event, data)
         if action == 'go':
             return self.go(actor, events, data.get('visible_event_ids'))
