@@ -27,6 +27,7 @@ import settings
 
 from common import FSMnewPerson, FSMgeo, FSMdelete
 from common import Misc, KeyboardType, OperationType, Rcache, MeetId
+from video_chat_vote import handle_video_chat_vote, vote_link
 
 import pymorphy3
 MorphAnalyzer = pymorphy3.MorphAnalyzer()
@@ -389,10 +390,7 @@ async def cmd_video_vote(message: Message, state: FSMContext = None):
         await message.answer(Misc.MSG_ERROR_API)
         return
 
-    share_url = f'https://t.me/{bot_data.username}?startapp=v_{event_id.hex}'
-    keyboard = InlineKeyboardMarkup(inline_keyboard=[[
-        InlineKeyboardButton(text='Открыть пульт', url=share_url)
-    ]])
+    share_url, keyboard = vote_link(bot_data.username, event_id)
     caption = (
         'Покажите QR слушателям или перешлите им ссылку. '
         'Когда начнёте выступление, нажмите «Начать» в своём пульте.\n\n' + share_url
@@ -400,6 +398,19 @@ async def cmd_video_vote(message: Message, state: FSMContext = None):
     qr = await Misc.get_qrcode({'username': 'videovote'}, share_url)
     await message.answer_photo(
         BufferedInputFile(qr.getvalue(), filename=qr.name), caption=caption, reply_markup=keyboard,
+    )
+
+
+@router.message(
+    F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}),
+    lambda message: bool(
+        message.video_chat_scheduled or message.video_chat_started or message.video_chat_ended
+    ),
+)
+async def video_chat_vote(message: Message):
+    await handle_video_chat_vote(
+        message, api_request=Misc.api_request, get_qrcode=Misc.get_qrcode,
+        tg_token=settings.TOKEN, username=bot_data.username,
     )
 
 

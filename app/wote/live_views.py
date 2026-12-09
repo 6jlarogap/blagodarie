@@ -55,17 +55,31 @@ def live_counts(event, second=None):
     return [{"second": second, **counts} for second, counts in buckets.items()]
 
 
-def snapshot(event, telegram_id, now):
-    is_host = event.host_telegram_id == telegram_id
-    status = "pending"
+def service_authenticated(body):
+    token = body.get("tg_token")
+    return (
+        isinstance(token, str) and settings.TELEGRAM_BOT_TOKEN
+        and hmac.compare_digest(token.encode(errors="surrogatepass"), settings.TELEGRAM_BOT_TOKEN.encode())
+    )
+
+
+def event_status(event):
+    if event.ends_at is not None:
+        return "closed"
     if event.starts_at is not None:
-        status = "closed" if event.ends_at is not None else "live"
+        return "live"
+    return "pending"
+
+
+def snapshot(event, telegram_id, now):
+    is_host = event.host_telegram_id is not None and event.host_telegram_id == telegram_id
     return JsonResponse({
         "public_id": event.public_id,
+        "scheduled_at": event.scheduled_at,
         "starts_at": event.starts_at,
         "ends_at": event.ends_at,
         "server_now": now,
-        "status": status,
+        "status": event_status(event),
         "counts": live_counts(event),
         "marks": list(
             LiveVote.objects.filter(event=event, telegram_id=telegram_id)
@@ -108,11 +122,7 @@ def update_event(event, fields, second=None):
 @require_POST
 def create_event(request):
     body = json_object(request)
-    token = body.get("tg_token")
-    if (
-        not isinstance(token, str) or not settings.TELEGRAM_BOT_TOKEN
-        or not hmac.compare_digest(token.encode(errors="surrogatepass"), settings.TELEGRAM_BOT_TOKEN.encode())
-    ):
+    if not service_authenticated(body):
         return error("service_auth_required", 401)
     telegram_id = body.get("host_telegram_id")
     if type(telegram_id) is not int or not 0 < telegram_id < 2**63:
