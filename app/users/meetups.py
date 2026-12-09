@@ -7,7 +7,7 @@ from django.conf import settings
 from django.contrib.auth.models import User
 from django.core.exceptions import ValidationError
 from django.db import transaction
-from django.db.models import Count, F, Q
+from django.db.models import Count, F, OuterRef, Q, Subquery
 from django.utils import timezone
 from django.utils.crypto import constant_time_compare
 from rest_framework.exceptions import NotAuthenticated, NotFound, ValidationError as APIValidationError
@@ -16,7 +16,7 @@ from rest_framework.views import APIView
 
 from contact.models import CurrentState
 
-from .models import MeetupAssignment, MeetupEvent, MeetupPersonMark, MeetupPlaceMark, Oauth, Profile, TelegramApiMixin, TgGroup
+from .models import MeetupAssignment, MeetupEvent, MeetupPersonMark, MeetupPlaceMark, MeetupSuggestion, Oauth, Profile, TelegramApiMixin, TgGroup
 from .service_maps import GroupMapAPI, ServiceParticipantPointAPI
 from .views import RentalVisibilityMixin
 
@@ -53,6 +53,7 @@ def event_data(event):
         return None
     return {
         'id': event.pk,
+        'public_id': event.public_id,
         'address': event.address,
         'latitude': event.latitude,
         'longitude': event.longitude,
@@ -75,11 +76,17 @@ def send_assignment(actor, event):
     telegram = TelegramApiMixin()
     bot = telegram.get_bot_username()
     if bot:
-        telegram.send_to_telegram(
-            f'Предложенный ивент: {escape(event.title or event.address)}\n'
-            f'https://t.me/{bot}?startapp=e_{event.pk}',
-            user=actor,
-        )
+        return telegram.send_location(actor, event.latitude, event.longitude, reply_markup={
+            'inline_keyboard': [[{'text': event.title or event.address,
+                                  'url': f'https://t.me/{bot}?startapp=e_{event.public_id}'}]],
+        })
+    return False
+
+
+def current_meetup_assignments():
+    # Legacy rows can include an old assignment from another publication group.
+    latest = MeetupAssignment.objects.filter(user_id=OuterRef('user_id')).order_by('-assigned_at', '-pk')
+    return MeetupAssignment.objects.filter(pk=Subquery(latest.values('pk')[:1]))
 
 
 def notify_owners(event_ids):
@@ -88,7 +95,7 @@ def notify_owners(event_ids):
     telegram = TelegramApiMixin()
     for event in events:
         hidden_ids = visibility.rental_mistrust_owner_ids(event.owner)
-        count = MeetupAssignment.objects.filter(event=event).exclude(user_id__in=hidden_ids).count()
+        count = current_meetup_assignments().filter(event=event).exclude(user_id__in=hidden_ids).count()
         telegram.send_to_telegram(
             'Вечерняя встреча «{}». Сейчас назначено участников: {}.'.format(escape(event.address), count),
             user=event.owner,
@@ -143,8 +150,10 @@ class MeetupsAPI(RentalVisibilityMixin, APIView):
             events = MeetupEvent.objects.exclude(owner_id__in=self.rental_mistrust_owner_ids(actor))
             current = self.current_assignment(actor, events)
             return Response({'assignment': event_data(current.event if current else None)})
-        if action == 'place' and data.get('shared') is True:
+        if action in ('place', 'send_location') and data.get('shared') is True:
             event = self.shared_event(request, actor, data)
+            if action == 'send_location':
+                return self.send_location(actor, event)
             if not event.enabled:
                 raise NotFound()
             return self.place(actor, event, data)
@@ -158,9 +167,11 @@ class MeetupsAPI(RentalVisibilityMixin, APIView):
         return TgGroup.objects.filter(pk__in=memberships.values('groups'), type__in=('group', 'supergroup'))
 
     def shared_event(self, request, actor, data):
-        event_id = self.event_id(data)
+        public_id = data.get('event_id') if request.method in ('GET', 'HEAD') else data.get('public_id')
+        if not isinstance(public_id, str) or len(public_id) != 9 or not public_id.startswith('m'):
+            raise NotFound()
         event = MeetupEvent.objects.filter(
-            pk=event_id,
+            public_id=public_id,
         ).exclude(archived=True).exclude(owner_id__in=self.rental_mistrust_owner_ids(actor)).select_related('owner__profile').first()
         if not event:
             raise NotFound()
@@ -182,11 +193,9 @@ class MeetupsAPI(RentalVisibilityMixin, APIView):
             raise APIValidationError('Explicit participation is required.')
         if action in ('create', 'move', 'archive') and not request.user.is_authenticated:
             raise NotAuthenticated()
-        if action == 'place' and data.get('mine') is True:
-            return self.public_action(request, actor, action, data, MeetupEvent.objects.filter(
-                owner=actor, enabled=True,
-            ))
-        if action in ('state', 'go', 'place', 'create'):
+        if action in ('place', 'send_location') and data.get('mine') is True:
+            return self.public_action(request, actor, action, data, MeetupEvent.objects.filter(owner=actor))
+        if action in ('state', 'go', 'place', 'send_location', 'create'):
             profiles = GroupMapAPI().map_data(
                 request, actor, data, profiles_only=True, members_only=True,
                 require_viewer_point=False, require_profile_point=False,
@@ -202,7 +211,10 @@ class MeetupsAPI(RentalVisibilityMixin, APIView):
         if action == 'mine':
             hidden_ids = self.rental_mistrust_owner_ids(actor)
             owned = MeetupEvent.objects.filter(owner=actor).annotate(
-                count=Count('meetupassignment', filter=~Q(meetupassignment__user_id__in=hidden_ids)),
+                count=Count('meetupassignment', filter=(
+                    Q(meetupassignment__in=current_meetup_assignments())
+                    & ~Q(meetupassignment__user_id__in=hidden_ids)
+                )),
             )
             marks = {mark.event_id: mark for mark in MeetupPlaceMark.objects.filter(user=actor, event__owner=actor)}
             return Response({'events': [
@@ -225,22 +237,32 @@ class MeetupsAPI(RentalVisibilityMixin, APIView):
             raise APIValidationError('Invalid event_id.')
         return int(event_id)
 
+    def send_location(self, actor, event):
+        if not send_assignment(actor, event):
+            return Response({'detail': 'Не удалось отправить точку в Telegram.'}, status=502)
+        return Response({'status': 'sent'})
+
     def public_action(self, request, actor, action, data, events):
         events = events.exclude(archived=True)
-        if action == 'place':
-            event = events.filter(pk=self.event_id(data), enabled=True).first()
+        if action in ('place', 'send_location'):
+            candidates = events.filter(pk=self.event_id(data)).exclude(owner_id__in=self.rental_mistrust_owner_ids(actor))
+            if action == 'send_location':
+                candidates = candidates.filter(Q(enabled=True) | Q(owner=actor))
+            else:
+                candidates = candidates.filter(enabled=True)
+            event = candidates.first()
             if not event:
                 raise NotFound()
+            if action == 'send_location':
+                return self.send_location(actor, event)
             return self.place(actor, event, data)
         if action == 'go':
-            return self.go(actor, events)
+            return self.go(actor, events, data.get('visible_event_ids'))
         return self.state(request, actor, events)
 
     @staticmethod
     def current_assignment(actor, events):
-        return MeetupAssignment.objects.filter(user=actor, event__in=events).select_related(
-            'event',
-        ).order_by('-assigned_at', '-pk').first()
+        return current_meetup_assignments().filter(user=actor, event__in=events).select_related('event').first()
 
     def state(self, request, actor, events):
         current = self.current_assignment(actor, events)
@@ -315,7 +337,9 @@ class MeetupsAPI(RentalVisibilityMixin, APIView):
         event = MeetupEvent.objects.create(owner=actor, address=address.strip(),
                                            latitude=coordinates[0], longitude=coordinates[1],
                                            enabled=True)
-        return Response({'id': event.pk, 'review_chat_id': None, 'published': True}, status=201)
+        return Response({
+            'id': event.pk, 'public_id': event.public_id, 'review_chat_id': None, 'published': True,
+        }, status=201)
 
     def event_action(self, actor, action, data):
         events = MeetupEvent.objects.filter(pk=self.event_id(data), owner=actor).exclude(archived=True)
@@ -344,26 +368,34 @@ class MeetupsAPI(RentalVisibilityMixin, APIView):
         return Response({'enabled': value})
 
     @transaction.atomic
-    def go(self, actor, events):
+    def go(self, actor, events, visible_event_ids):
+        if not isinstance(visible_event_ids, list) or any(
+            type(event_id) is not int or not 0 < event_id < 2 ** 63 for event_id in visible_event_ids
+        ):
+            raise APIValidationError('Visible event IDs must be a list of positive integers.')
+
         # Serialize retries for the actor, and matching within each publication group.
         User.objects.select_for_update().get(pk=actor.pk)
-        current = self.current_assignment(actor, events)
-        candidates = events.filter(
-            enabled=True, meetupplacemark__user=actor,
-            meetupplacemark__liked=True, meetupplacemark__excluded=False,
-        ).exclude(pk=current.event_id if current else None)
+        assignments = MeetupAssignment.objects.filter(user=actor)
+        previous = list(assignments.order_by('-assigned_at', '-pk').only('event_id', 'group_id'))
+        current = previous[0] if previous else None
+        hidden_ids = self.rental_mistrust_owner_ids(actor)
+        candidates = events.filter(pk__in=visible_event_ids, enabled=True).exclude(
+            owner_id__in=hidden_ids,
+        ).exclude(meetupplacemark__in=MeetupPlaceMark.objects.filter(user=actor, excluded=True))
         groups = TgGroup.objects.filter(
-            Q(pk__in=candidates.values('group_id')) | Q(pk=current.group_id if current else None),
+            Q(pk__in=candidates.values('group_id')) | Q(pk__in={assignment.group_id for assignment in previous}),
         )
         list(groups.order_by('pk').select_for_update().values_list('pk', flat=True))
         candidates = list(candidates.order_by('pk').select_for_update(of=('self',)))
         now = timezone.now()
-        hidden_ids = self.rental_mistrust_owner_ids(actor)
-        traces = list(MeetupAssignment.objects.filter(
+        traces = list(current_meetup_assignments().filter(
             event__in=candidates, assigned_at__gt=now - timedelta(hours=4),
         ).filter(
             Q(event__moved_at__isnull=True) | Q(assigned_at__gte=F('event__moved_at')),
-        ).exclude(Q(user=actor) | Q(user_id__in=hidden_ids)).values_list('event_id', 'user_id', 'assigned_at'))
+        ).exclude(
+            user=actor,
+        ).values_list('event_id', 'user_id', 'assigned_at'))
         people = {person_id for _, person_id, _ in traces}
         marks = {}
         for mark in MeetupPersonMark.objects.filter(
@@ -372,6 +404,28 @@ class MeetupsAPI(RentalVisibilityMixin, APIView):
             outgoing = mark['user_id'] == actor.pk
             person_id = mark['target_id'] if outgoing else mark['user_id']
             marks.setdefault(person_id, [{}, {}])[0 if outgoing else 1] = mark
+        excluded_people = {
+            person_id for person_id, (outgoing, incoming) in marks.items()
+            if outgoing.get('excluded') or incoming.get('excluded')
+        }
+        blocked = {
+            event_id for event_id, person_id, _ in traces
+            if person_id in hidden_ids or person_id in excluded_people
+        }
+        candidates = [candidate for candidate in candidates if candidate.pk not in blocked]
+        history = dict(MeetupSuggestion.objects.filter(
+            user=actor, event__in=candidates,
+        ).values_list('event_id', 'suggested_at'))
+        if candidates:
+            oldest = min((candidate.pk in history, history.get(candidate.pk)) for candidate in candidates)
+            candidates = [
+                candidate for candidate in candidates
+                if (candidate.pk in history, history.get(candidate.pk)) == oldest
+            ]
+        liked_ids = set(MeetupPlaceMark.objects.filter(
+            user=actor, event__in=candidates, liked=True,
+        ).values_list('event_id', flat=True))
+        candidates = [candidate for candidate in candidates if candidate.pk in liked_ids] or candidates
         trusted_owner_ids = set(CurrentState.objects.filter(
             user_from=actor,
             user_to_id__in={candidate.owner_id for candidate in candidates},
@@ -380,17 +434,18 @@ class MeetupsAPI(RentalVisibilityMixin, APIView):
         ).values_list('user_to_id', flat=True))
         event = choose_event(candidates, traces, marks, trusted_owner_ids)
         if event is None:
-            return Response({'status': 'no_match', 'assignment': event_data(current.event if current else None)})
+            return Response({'status': 'no_match', 'assignment': None})
 
-        old_assignment = MeetupAssignment.objects.filter(group_id=event.group_id, user=actor).first()
-        affected = {event.pk}
-        if old_assignment:
-            affected.add(old_assignment.event_id)
-        if current and current.group_id != event.group_id:
-            affected.add(current.event_id)
-            current.delete()
-        MeetupAssignment.objects.update_or_create(group_id=event.group_id, user=actor,
-                                                 defaults={'event': event, 'assigned_at': now})
-        transaction.on_commit(lambda: notify_owners(affected), robust=True)
+        MeetupSuggestion.objects.update_or_create(user=actor, event=event, defaults={'suggested_at': now})
+        if current and current.event_id == event.pk:
+            assignment = current
+        else:
+            assignment, _ = MeetupAssignment.objects.update_or_create(
+                user=actor, group_id=event.group_id, defaults={'event': event, 'assigned_at': now},
+            )
+        assignments.exclude(pk=assignment.pk).delete()
         transaction.on_commit(lambda: send_assignment(actor, event), robust=True)
+        if current is None or current.event_id != event.pk or len(previous) > 1:
+            affected = {event.pk} | {previous_assignment.event_id for previous_assignment in previous}
+            transaction.on_commit(lambda: notify_owners(affected), robust=True)
         return Response({'status': 'assigned', 'assignment': event_data(event)})

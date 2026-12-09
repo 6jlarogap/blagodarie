@@ -1283,6 +1283,16 @@ class TelegramApiMixin(object):
             return False
 
 
+    def send_location(self, user, latitude, longitude, reply_markup=None):
+        payload = {'latitude': latitude, 'longitude': longitude}
+        if reply_markup:
+            payload['reply_markup'] = reply_markup
+        sent = False
+        for uid in self.__get_tg_ids(user=user) or ():
+            if self.__make_request(self.__get_url_parms('sendLocation'), dict(payload, chat_id=uid)):
+                sent = True
+        return sent
+
     def send_to_telegram(self, message, user=None, telegram_uid=None, options={}):
         success = False
         uids = self.__get_tg_ids(user, telegram_uid)
@@ -3020,7 +3030,14 @@ class GroupOfferInterest(models.Model):
         constraints = [models.UniqueConstraint(fields=('group', 'user', 'offer'), name='users_group_offer_interest_unique')]
 
 
+def meetup_public_id():
+    from secrets import token_urlsafe
+
+    return 'm' + token_urlsafe(6)
+
+
 class MeetupEvent(models.Model):
+    public_id = models.CharField(default=meetup_public_id, editable=False, max_length=9, unique=True)
     group = models.ForeignKey(TgGroup, on_delete=models.CASCADE, null=True, blank=True)
     owner = models.ForeignKey(User, on_delete=models.CASCADE)
     address = models.CharField(max_length=255)
@@ -3031,6 +3048,22 @@ class MeetupEvent(models.Model):
     title = models.CharField(max_length=255, null=True, blank=True)
     archived = models.BooleanField(default=False, null=True)
     moved_at = models.DateTimeField(null=True)
+
+    def save(self, *args, **kwargs):
+        if not self._state.adding:
+            return super().save(*args, **kwargs)
+
+        from django.db import IntegrityError, router, transaction
+
+        using = kwargs.get('using') or router.db_for_write(type(self), instance=self)
+        for attempt in range(3):
+            try:
+                with transaction.atomic(using=using):
+                    return super().save(*args, **kwargs)
+            except IntegrityError:
+                if attempt == 2 or not type(self).objects.using(using).filter(public_id=self.public_id).exists():
+                    raise
+                self.public_id = meetup_public_id()
 
     @property
     def status(self):
@@ -3057,6 +3090,18 @@ class MeetupPersonMark(models.Model):
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=('user', 'target'), name='users_meetup_person_user_target')]
+
+
+
+class MeetupSuggestion(models.Model):
+    user = models.ForeignKey(User, on_delete=models.CASCADE)
+    event = models.ForeignKey(MeetupEvent, on_delete=models.CASCADE)
+    suggested_at = models.DateTimeField()
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=('user', 'event'), name='unique_meetup_suggestion'),
+        ]
 
 
 class MeetupAssignment(models.Model):

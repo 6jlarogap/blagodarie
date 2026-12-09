@@ -104,10 +104,10 @@
     }
     var match = /^([mg])_(-?\d{1,20})$/.exec(startParam);
     var groupCard = /^p_[1-9]\d{0,18}(?:_[a-f0-9]{32})?$/.test(startParam);
-    var eveningEvent = /^e_([1-9]\d{0,19})(?:_([a-f0-9]{64}))?$/.exec(startParam);
+    var eveningEvent = /^e_(m[A-Za-z0-9_-]{8})(?:_([a-f0-9]{64}))?$/.exec(startParam);
     var offerMap = window.location.pathname === '/offer/';
     var participantMapLaunch = offerMap && params.get('participant_map') === '1' && params.get('mini_app') === '1';
-    if (eveningEvent || (participantMapLaunch && /^[1-9]\d{0,19}$/.test(params.get('evening_event') || ''))) {
+    if (eveningEvent || (participantMapLaunch && /^m[A-Za-z0-9_-]{8}$/.test(params.get('evening_event') || ''))) {
       auth_launch_source = 'ссылка на ивент';
     } else if (groupCard || match || (offerMap && (params.get('group_card') === '1' ||
         /^-?\d{1,20}$/.test(params.get('chat_id') || ''))) ||

@@ -24,6 +24,7 @@ RELEASE_MIGRATIONS = {
     ('users', '0074_meetups'): '0073_group_offer_interest',
     ('users', '0075_meetup_optional_group'): '0074_meetups',
     ('users', '0076_meetup_event_management'): '0075_meetup_optional_group',
+    ('users', '0077_meetup_suggestions_and_public_id'): '0076_meetup_event_management',
     ('wote', '0005_live_vote'): '0004_alter_video_source',
 }
 PRIVATE_FILES = {

@@ -2440,6 +2440,7 @@
     el.profilePointMenu.appendChild(meetupAdd);
     var eveningActive = false, eveningBotUsername = '';
     var eveningMarkers = [], eveningTimer, eveningRequest = 0, eveningOwn = false, eveningOwnCoords = null, eveningBot;
+    var meetupEventMarkers = [];
     var meetupData, meetupBusy = false, eveningChatId = '', eveningSelection = 0, eveningFitDone = false;
     var meetupStatus = document.createElement('p');
     meetupStatus.setAttribute('role', 'status');
@@ -2497,19 +2498,23 @@
       meetupGo.disabled = true;
       meetupResult.hidden = true;
       var request = eveningRequest, result, eventId;
+      var bounds = state.map.getBounds && state.map.getBounds();
+      var visibleEventIds = meetupEventMarkers.filter(function (event) {
+        return !bounds || !bounds.contains || bounds.contains(event.coords);
+      }).map(function (event) { return event.id; });
       try {
         var response = await serviceAuthRequest('/api/group/evening/meetups/', {
-          method: 'POST', json: Object.assign(groupMapParams(), { action: 'go', participate: true })
+          method: 'POST', json: Object.assign(groupMapParams(), {
+            action: 'go', participate: true, visible_event_ids: visibleEventIds
+          })
         });
         if (request !== eveningRequest || !eveningActive) return;
         if (!response.ok || !response.data || !['assigned', 'no_match'].includes(response.data.status)) throw new Error('match failed');
         meetupData.assignment = response.data.assignment;
-        var assignment = meetupData.assignment;
-        result = (assignment ? assignment.address + ' ' : '') +
-          (response.data.status === 'no_match' ? 'Подходящего места нет.' : '');
-        if (response.data.status === 'assigned' && assignment) {
-          eventId = assignment.id;
-          meetupFilter.value = 'all';
+        var assignment = response.data.status === 'assigned' && meetupData.assignment;
+        result = assignment ? assignment.address : 'В этой области нет подходящих ивентов.';
+        if (assignment) {
+          eventId = assignment.public_id;
           renderServiceOwnPoint();
         }
         state.renderEvening();
@@ -2591,14 +2596,10 @@
       }
       var status = document.createElement('p');
       status.setAttribute('role', 'status');
-      if (params.shared && place.read_only) {
-        status.textContent = 'Ивент выключен. Выбрать его сейчас нельзя.';
-        card.appendChild(status);
-        return card;
-      }
+      var readOnly = params.shared && place.read_only;
       var actions = document.createElement('div');
       var placeStatus = mine ? { enabled: 'Включён', disabled: 'Выключен', archived: 'В архиве' }[place.status] || '' : '';
-      status.textContent = placeStatus;
+      status.textContent = readOnly ? 'Ивент выключен. Выбрать его сейчас нельзя.' : placeStatus;
       card.appendChild(actions);
       card.appendChild(status);
       function addAction(label, action, fields, pressed) {
@@ -2620,14 +2621,17 @@
           Array.from(actions.children).forEach(function (control) { control.disabled = true; });
           try {
             var response = await serviceAuthRequest('/api/group/evening/meetups/', {
-              method: 'POST', json: Object.assign({}, params, fields, { action: action, event_id: place.id },
-                mine && action === 'place' ? { mine: true } : {})
+              method: 'POST', json: Object.assign({}, params, fields, { action: action },
+                params.shared ? { public_id: place.public_id } : { event_id: place.id },
+                mine && !params.shared && (action === 'place' || action === 'send_location') ? { mine: true } : {})
             });
             if (!response.ok) throw new Error('write failed');
             if (request !== eveningRequest || !eveningActive) return;
             var marks = response.data || {};
-            var liked = typeof marks.liked === 'boolean' ? marks.liked : fields.value;
-            if (likeAction && (meetupFilter.value !== 'liked' || liked) &&
+            var liked = typeof marks.liked === 'boolean' ? marks.liked : fields && fields.value;
+            if (action === 'send_location') {
+              status.textContent = 'Точка отправлена в Telegram.';
+            } else if (likeAction && (meetupFilter.value !== 'liked' || liked) &&
                 (typeof marks.excluded !== 'boolean' || marks.excluded === Boolean(place.excluded))) {
               place.liked = liked;
               marker.setIcon(eveningEventIcon(place));
@@ -2638,23 +2642,25 @@
               return;
             }
           } catch (error) {
-            status.textContent = 'Не удалось сохранить изменение. Повторите попытку.';
+            status.textContent = action === 'send_location' ? 'Не удалось отправить точку. Повторите попытку.' :
+              'Не удалось сохранить изменение. Повторите попытку.';
           }
           Array.from(actions.children).forEach(function (control) { control.disabled = false; });
           if (hadFocus && document.activeElement === document.body && button.isConnected) button.focus({ preventScroll: true });
         });
         actions.appendChild(button);
+        return button;
       }
-      if (!mine || place.status === 'enabled') {
+      if (!readOnly && (!mine || place.status === 'enabled')) {
         addAction('Нравится', 'place', { mark: 'liked', value: !place.liked }, Boolean(place.liked));
         addAction('Исключить', 'place', { mark: 'excluded', value: !place.excluded }, Boolean(place.excluded));
       }
-      if (mine && place.status !== 'archived') {
+      if (!readOnly && mine && place.status !== 'archived') {
         addAction(place.status === 'enabled' ? 'Выключить' : 'Включить', 'toggle', { value: place.status !== 'enabled' });
         addAction('Архивировать', 'archive');
         addAction('Изменить место', 'move');
       }
-      if (place.status !== 'archived') {
+      if (!readOnly && place.status !== 'archived') {
         var shareLabel = 'Поделиться ивентом';
         var shareIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V3m-5 5 5-5 5 5M5 12v8a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-8"/></svg>';
         var link = document.createElement('a');
@@ -2666,7 +2672,7 @@
         link.rel = 'noopener';
         bindMeetupBotLink(link);
         function setShareLink() {
-          var shareUrl = eveningEventUrl(place.id);
+          var shareUrl = eveningEventUrl(place.public_id);
           link.href = 'https://t.me/share/url?url=' + encodeURIComponent(shareUrl);
           link.hidden = false;
         }
@@ -2705,6 +2711,15 @@
           actions.appendChild(retry);
         }
       }
+      if (place.status !== 'archived') {
+        var locationLabel = 'Отправить точку в Telegram';
+        var location = addAction(locationLabel, 'send_location', {});
+        location.className += ' service-share';
+        location.hidden = false;
+        location.setAttribute('aria-label', locationLabel);
+        location.title = locationLabel;
+        location.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m21 3-7 18-3-8-8-3 18-7ZM11 13l10-10"/></svg>';
+      }
       return card;
     }
     function clearEvening() {
@@ -2722,6 +2737,7 @@
       window.clearTimeout(eveningTimer);
       eveningMarkers.forEach(function (marker) { state.map.removeLayer(marker); });
       eveningMarkers = [];
+      meetupEventMarkers = [];
     }
     function leaveEvening() {
       var wasActive = eveningActive;
@@ -2966,6 +2982,7 @@
       meetupResult.hidden = true;
       eveningMarkers.forEach(function (marker) { state.map.removeLayer(marker); });
       eveningMarkers = [];
+      meetupEventMarkers = [];
       eveningControls();
       meetupBusy = false;
       meetupGo.disabled = false;
@@ -3000,13 +3017,15 @@
         var meetups = results[3];
         meetupData = meetups && meetups.ok && meetups.data && Array.isArray(meetups.data.events) ? meetups.data : null;
         var sharedResponse = results[5];
-        var sharedPlace = sharedResponse && sharedResponse.ok && sharedResponse.data && sharedResponse.data.event && String(sharedResponse.data.event.id) === String(selectedEvent) ? sharedResponse.data.event : null;
+        var sharedEvent = sharedResponse && sharedResponse.ok && sharedResponse.data && sharedResponse.data.event;
+        var sharedPlace = sharedEvent && sharedEvent.public_id === selectedEvent ? sharedEvent : null;
         if (selectedEvent && sharedEveningEvent === selectedEvent) sharedEveningEvent = null;
         if (sharedPlace && !meetupData) meetupData = { events: [], assignment: null };
         function renderEvening() {
           if (!eveningActive || request !== eveningRequest) return;
           eveningMarkers.forEach(function (marker) { state.map.removeLayer(marker); });
           eveningMarkers = [];
+          meetupEventMarkers = [];
           var now = serverNow + Date.now() - fetchedAt, next = Infinity;
           var bounds = [];
           var sharedMarker = null;
@@ -3035,6 +3054,7 @@
             }).addTo(state.map);
             marker.bindPopup(meetupCard(place, mine, isSharedEvent ? { shared: true } : params, request, marker));
             eveningMarkers.push(marker);
+            meetupEventMarkers.push({ id: place.id, coords: coords });
             if (isSharedEvent) sharedMarker = marker;
           });
           if (selectedEvent && sharedMarker) {
