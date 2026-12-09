@@ -14,13 +14,15 @@ from rest_framework.exceptions import NotAuthenticated, NotFound, ValidationErro
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from contact.models import CurrentState
+
 from .models import MeetupAssignment, MeetupEvent, MeetupPersonMark, MeetupPlaceMark, Oauth, Profile, TelegramApiMixin, TgGroup
 from .service_maps import GroupMapAPI, ServiceParticipantPointAPI
 from .views import RentalVisibilityMixin
 
 
-def choose_event(events, traces, marks):
-    """Choose from eligible events using the current participants' fresh traces."""
+def choose_event(events, traces, marks, trusted_owner_ids):
+    """Prefer trusted hosts, then rank by current participants' fresh traces."""
     events = {event.pk: event for event in events}
     blocked = set()
     scores = {}
@@ -37,6 +39,8 @@ def choose_event(events, traces, marks):
     eligible = events.keys() - blocked
     if not eligible:
         return None
+    preferred = {event_id for event_id in eligible if events[event_id].owner_id in trusted_owner_ids}
+    eligible = preferred or eligible
     ranked = eligible & scores.keys()
     if ranked:
         best = min(scores[event_id] for event_id in ranked)
@@ -65,6 +69,17 @@ def map_event_data(event, request):
     owned = event.owner_id == request.user.pk
     return dict(event_data(event), title=event.title or event.address, status=event.status,
                 enabled=event.enabled, owned=owned, photo_url=photo)
+
+
+def send_assignment(actor, event):
+    telegram = TelegramApiMixin()
+    bot = telegram.get_bot_username()
+    if bot:
+        telegram.send_to_telegram(
+            f'Предложенный ивент: {escape(event.title or event.address)}\n'
+            f'https://t.me/{bot}?startapp=e_{event.pk}',
+            user=actor,
+        )
 
 
 def notify_owners(event_ids):
@@ -357,7 +372,13 @@ class MeetupsAPI(RentalVisibilityMixin, APIView):
             outgoing = mark['user_id'] == actor.pk
             person_id = mark['target_id'] if outgoing else mark['user_id']
             marks.setdefault(person_id, [{}, {}])[0 if outgoing else 1] = mark
-        event = choose_event(candidates, traces, marks)
+        trusted_owner_ids = set(CurrentState.objects.filter(
+            user_from=actor,
+            user_to_id__in={candidate.owner_id for candidate in candidates},
+            is_reverse=False,
+            attitude=CurrentState.TRUST,
+        ).values_list('user_to_id', flat=True))
+        event = choose_event(candidates, traces, marks, trusted_owner_ids)
         if event is None:
             return Response({'status': 'no_match', 'assignment': event_data(current.event if current else None)})
 
@@ -371,4 +392,5 @@ class MeetupsAPI(RentalVisibilityMixin, APIView):
         MeetupAssignment.objects.update_or_create(group_id=event.group_id, user=actor,
                                                  defaults={'event': event, 'assigned_at': now})
         transaction.on_commit(lambda: notify_owners(affected), robust=True)
+        transaction.on_commit(lambda: send_assignment(actor, event), robust=True)
         return Response({'status': 'assigned', 'assignment': event_data(event)})

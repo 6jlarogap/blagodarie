@@ -2431,6 +2431,7 @@
     };
     el.meetupFilter = meetupFilter;
     meetupFilter.addEventListener('change', function () {
+      meetupResult.hidden = true;
       renderServiceOwnPoint();
       return reloadMeetupSelection();
     });
@@ -2441,31 +2442,31 @@
     var eveningMarkers = [], eveningTimer, eveningRequest = 0, eveningOwn = false, eveningOwnCoords = null, eveningBot;
     var meetupData, meetupBusy = false, eveningChatId = '', eveningSelection = 0, eveningFitDone = false;
     var meetupStatus = document.createElement('p');
-    var meetupReminder = document.createElement('a');
-    meetupReminder.className = 'button secondary';
-    meetupReminder.textContent = 'Напомнить адрес';
-    meetupReminder.hidden = true;
-    bindMeetupBotLink(meetupReminder);
+    meetupStatus.setAttribute('role', 'status');
     var meetupGo = document.createElement('button');
     meetupGo.id = 'meetupGo';
     meetupGo.type = 'button';
     meetupGo.className = 'button primary';
     meetupGo.textContent = 'Пойти';
     meetupGo.hidden = true;
-    meetupGo.setAttribute('aria-haspopup', 'dialog');
-    var meetupResult = document.createElement('dialog');
+    var meetupResult = document.createElement('div');
     meetupResult.id = 'meetupResult';
-    meetupResult.setAttribute('aria-label', 'Результат подбора места');
-    meetupStatus.id = 'meetupResultText';
-    meetupResult.setAttribute('aria-describedby', meetupStatus.id);
+    meetupResult.hidden = true;
+    var meetupEventLink = document.createElement('a');
+    meetupEventLink.className = 'button secondary';
+    meetupEventLink.textContent = 'Открыть ивент';
+    bindMeetupBotLink(meetupEventLink);
     var meetupResultClose = document.createElement('button');
     meetupResultClose.type = 'button';
     meetupResultClose.className = 'button secondary';
     meetupResultClose.textContent = 'Закрыть';
-    meetupResultClose.addEventListener('click', function () { meetupResult.close(); });
+    meetupResultClose.addEventListener('click', function () {
+      meetupResult.hidden = true;
+      meetupGo.focus();
+    });
     meetupResult.appendChild(meetupStatus);
+    meetupResult.appendChild(meetupEventLink);
     meetupResult.appendChild(meetupResultClose);
-    el.profilePointMenu.appendChild(meetupReminder);
     document.body.appendChild(meetupGo);
     document.body.appendChild(meetupResult);
     function validEveningChat(id) {
@@ -2494,7 +2495,8 @@
       if (!eveningActive || !meetupData || meetupBusy) return;
       meetupBusy = true;
       meetupGo.disabled = true;
-      var request = eveningRequest, result;
+      meetupResult.hidden = true;
+      var request = eveningRequest, result, eventId;
       try {
         var response = await serviceAuthRequest('/api/group/evening/meetups/', {
           method: 'POST', json: Object.assign(groupMapParams(), { action: 'go', participate: true })
@@ -2505,6 +2507,11 @@
         var assignment = meetupData.assignment;
         result = (assignment ? assignment.address + ' ' : '') +
           (response.data.status === 'no_match' ? 'Подходящего места нет.' : '');
+        if (response.data.status === 'assigned' && assignment) {
+          eventId = assignment.id;
+          meetupFilter.value = 'all';
+          renderServiceOwnPoint();
+        }
         state.renderEvening();
         var coords = assignment && serviceCoordinates(assignment);
         if (coords) state.map.panTo({ lat: coords[0], lng: coords[1] });
@@ -2517,8 +2524,10 @@
         }
       }
       if (request === eveningRequest && eveningActive) {
+        meetupEventLink.hidden = !eventId || !eveningBotUsername;
+        if (!meetupEventLink.hidden) meetupEventLink.href = eveningEventUrl(eventId);
+        meetupResult.hidden = false;
         meetupStatus.textContent = result;
-        meetupResult.showModal();
       }
     });
     if (state.map) {
@@ -2547,9 +2556,7 @@
     function eveningControls() {
       el.eveningEdit.hidden = true;
       meetupAdd.hidden = !eveningActive || !state.auth || !state.auth.auth_token;
-      meetupReminder.hidden = !eveningActive || !eveningBotUsername || !meetupData || !meetupData.assignment;
-      var botStart = 'https://t.me/' + encodeURIComponent(eveningBotUsername) + '?start=';
-      if (!meetupReminder.hidden) meetupReminder.href = botStart + 'eveningaddress';
+      if (!eveningActive) meetupResult.hidden = true;
       var mine = meetupFilter.value === 'mine';
       meetupFilter.hidden = !eveningActive || !state.auth || !state.auth.auth_token;
       meetupOwnStatus.hidden = meetupFilter.hidden || !mine;
@@ -2561,8 +2568,13 @@
       return loadEvening();
     }
 
-    function eveningEventIcon(place) {
-      return eveningPointIcon(place, ' evening-event' + (place.liked ? ' evening-event-liked' : ''));
+    function eveningEventIcon(place, assigned) {
+      return eveningPointIcon(place, ' evening-event' + (place.liked ? ' evening-event-liked' : '') +
+        (assigned ? ' evening-event-assigned' : ''));
+    }
+
+    function eveningEventUrl(id) {
+      return 'https://t.me/' + encodeURIComponent(eveningBotUsername) + '?startapp=' + encodeURIComponent('e_' + id);
     }
 
     function meetupCard(place, mine, params, request, marker) {
@@ -2654,8 +2666,7 @@
         link.rel = 'noopener';
         bindMeetupBotLink(link);
         function setShareLink() {
-          var start = 'e_' + place.id;
-          var shareUrl = 'https://t.me/' + encodeURIComponent(eveningBotUsername) + '?startapp=' + encodeURIComponent(start);
+          var shareUrl = eveningEventUrl(place.id);
           link.href = 'https://t.me/share/url?url=' + encodeURIComponent(shareUrl);
           link.hidden = false;
         }
@@ -2705,7 +2716,7 @@
       meetupBusy = false;
       meetupGo.disabled = false;
       meetupData = null;
-      if (meetupResult.open) meetupResult.close();
+      meetupResult.hidden = true;
       eveningFitDone = false;
       state.renderEvening = null;
       window.clearTimeout(eveningTimer);
@@ -2952,7 +2963,7 @@
       eveningBounds = [];
       $('groupFit').hidden = true;
       meetupData = null;
-      if (meetupResult.open) meetupResult.close();
+      meetupResult.hidden = true;
       eveningMarkers.forEach(function (marker) { state.map.removeLayer(marker); });
       eveningMarkers = [];
       eveningControls();
@@ -3001,7 +3012,8 @@
           var sharedMarker = null;
           var places = meetupData ? meetupData.events : [];
           if (sharedPlace) places = [sharedPlace].concat(places.filter(function (place) { return String(place.id) !== String(sharedPlace.id); }));
-          var assignment = filter === 'all' && meetupData && meetupData.assignment;
+          var filter = meetupFilter.value;
+          var assignment = meetupData && meetupData.assignment;
           var assignedCoords = assignment ? serviceCoordinates(assignment) : null;
           var assignmentOnEvent = false;
           if (places.length) places.forEach(function (place) {
@@ -3019,7 +3031,7 @@
             var marker = window.L.marker(coords, {
               pane: assignedEvent ? ownPointPane() : 'markerPane',
               title: place.title || place.address,
-              icon: eveningEventIcon(place)
+              icon: eveningEventIcon(place, assignedEvent)
             }).addTo(state.map);
             marker.bindPopup(meetupCard(place, mine, isSharedEvent ? { shared: true } : params, request, marker));
             eveningMarkers.push(marker);
@@ -3048,12 +3060,12 @@
             return;
           }
           if (assignment) {
-            if (assignedCoords && !assignmentOnEvent) {
+            if (filter === 'all' && assignedCoords && !assignmentOnEvent) {
               bounds.push(assignedCoords);
               var assignedAddress = document.createElement('p');
               assignedAddress.textContent = assignment.address;
               eveningMarkers.push(window.L.marker(assignedCoords, {
-                pane: ownPointPane(), title: assignment.address, icon: eveningPointIcon({ name: assignment.address })
+                pane: ownPointPane(), title: assignment.address, icon: eveningEventIcon({ name: assignment.address }, true)
               }).addTo(state.map).bindPopup(assignedAddress));
             }
             fitEveningBounds(bounds.length || !ownCoords ? bounds : [ownCoords]);

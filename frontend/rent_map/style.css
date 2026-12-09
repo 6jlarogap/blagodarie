@@ -1330,8 +1330,12 @@ h2 {
 .map-point-picking #meetupGo,
 .group-map-mode:has(#groupSphere:not([hidden])) #meetupGo { display: none; }
 #meetupResult {
+  position: fixed;
+  z-index: 840;
+  bottom: calc(172px + max(env(safe-area-inset-bottom, 0px), var(--tg-safe-area-inset-bottom, 0px) + var(--tg-content-safe-area-inset-bottom, 0px)));
+  right: calc(12px + max(env(safe-area-inset-right, 0px), var(--tg-safe-area-inset-right, 0px) + var(--tg-content-safe-area-inset-right, 0px)));
   width: min(25rem, calc(100% - 32px));
-  max-height: 65dvh;
+  max-height: 35dvh;
   overflow: auto;
   padding: 16px;
   border: 1px solid var(--line);
@@ -1340,8 +1344,10 @@ h2 {
   color: var(--text);
   box-shadow: var(--shadow);
 }
-#meetupResult::backdrop { background: rgba(18, 27, 24, 0.36); }
 #meetupResult p { margin: 4px 0 8px; overflow-wrap: anywhere; }
+#meetupResult .button:not([hidden]) { min-height: 48px; }
+.map-point-picking #meetupResult,
+.group-map-mode:has(#groupSphere:not([hidden])) #meetupResult { display: none; }
 .profile-point-menu :is(.meetup-group, #meetupConsent, .meetup-places) {
   margin: 0;
   padding: 4px 12px;
@@ -1409,6 +1415,24 @@ h2 {
 .group-map-mode .evening-event-liked {
   outline: 2px solid #176b4b;
   box-shadow: 0 0 0 3px #e4f3f0, 0 0 12px 5px #176b4b;
+}
+.group-map-mode .evening-event-assigned {
+  outline: 3px solid #8a4007;
+  box-shadow: 0 0 0 6px #ffcf77;
+}
+.group-map-mode .evening-event-assigned::after {
+  content: '★';
+  position: absolute;
+  top: -9px;
+  right: -9px;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: #8a4007;
+  color: #fff;
+  font: bold 15px/22px system-ui, sans-serif;
+  text-align: center;
+  pointer-events: none;
 }
 .group-map-mode.evening-picking .leaflet-marker-pane,
 .group-map-mode.evening-picking .leaflet-popup-pane { display: block; }
