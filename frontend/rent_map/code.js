@@ -2625,7 +2625,8 @@
           var hadFocus = document.activeElement === button;
           Array.from(actions.children).forEach(function (control) { control.disabled = true; });
           try {
-            var sharedAction = params.shared && action === 'place';
+            var managementAction = action === 'toggle' || action === 'archive' || action === 'move';
+            var sharedAction = params.shared && !managementAction;
             var response = await serviceAuthRequest('/api/group/evening/meetups/', {
               method: 'POST', json: Object.assign({}, sharedAction || !params.shared ? params : {},
                 fields, { action: action }, sharedAction ? { public_id: place.public_id } : { event_id: place.id },
@@ -2740,7 +2741,7 @@
               var response = await serviceAuthRequest('/api/group/evening/meetups/', {
                 method: 'POST', json: Object.assign({}, params, { action: 'share_location', telegram_user_id: telegramUser.id },
                   params.shared ? { public_id: place.public_id } : { event_id: place.id },
-                  mine && !params.shared ? { mine: true } : {})
+                  place.owned && !params.shared ? { mine: true } : {})
               });
               if (request !== eveningRequest || !eveningActive) return;
               var prepared = response.data && response.data.prepared_message_id;
