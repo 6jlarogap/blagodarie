@@ -130,8 +130,7 @@ class MeetupsAPI(RentalVisibilityMixin, APIView):
             event = self.shared_event(request, actor, request.query_params)
             if not event.enabled:
                 return Response({'event': dict(
-                    event_data(event), title=event.title or event.address, status=event.status,
-                    enabled=False, read_only=True,
+                    map_event_data(event, request), read_only=True,
                 )})
             mark = MeetupPlaceMark.objects.filter(user=actor, event=event).first()
             return Response({'event': dict(self.public_event_data(event, request, mark), read_only=False)})
@@ -195,31 +194,53 @@ class MeetupsAPI(RentalVisibilityMixin, APIView):
             raise NotAuthenticated()
         if action in ('place', 'send_location', 'share_location') and data.get('mine') is True:
             return self.public_action(request, actor, action, data, MeetupEvent.objects.filter(owner=actor))
-        if action in ('state', 'go', 'place', 'send_location', 'share_location', 'create'):
-            profiles = GroupMapAPI().map_data(
-                request, actor, data, profiles_only=True, members_only=True,
-                require_viewer_point=False, require_profile_point=False,
-            )
-            if isinstance(profiles, Response):
+        if action in ('state', 'mine', 'go', 'place', 'send_location', 'share_location', 'create'):
+            group_map = GroupMapAPI()
+            profiles = None
+            if action != 'mine' or data.get('chat_id') or data.get('chat_instance') or data.get('scope'):
+                profiles = group_map.map_data(
+                    request, actor, data, profiles_only=True, members_only=True,
+                    require_viewer_point=False, require_profile_point=False,
+                )
+            if isinstance(profiles, Response) and action != 'mine':
                 return profiles
             if action == 'create':
                 return self.create(request, actor, data)
-            owners = Q(owner_id__in=profiles.values('user_id'))
-            if data.get('scope') == 'custom' and not (data.get('sources') or data.get('group_ids')):
-                owners = Q(owner_id__in=[])
-            return self.public_action(request, actor, action, data, MeetupEvent.objects.filter(owners))
+            owners = Q(owner_id__in=[])
+            if profiles is not None and not isinstance(profiles, Response) and (
+                data.get('scope') != 'custom' or data.get('sources') or data.get('group_ids')
+            ):
+                owners = Q(owner_id__in=profiles.values('user_id'))
+            if action in ('state', 'mine'):
+                total_owners = owners
+                if profiles is not None and not isinstance(profiles, Response) and (
+                    data.get('filters') == '1' or data.get('scope') == 'custom'
+                ):
+                    # The checklist's All option is the complement of the selected sources.
+                    all_profiles = group_map.map_data(
+                        request, actor, {'scope': 'all'}, profiles_only=True, members_only=True,
+                        require_viewer_point=False, require_profile_point=False,
+                    )
+                    total_owners = Q(owner_id__in=all_profiles.values('user_id'))
+                visible_events = total_owners & Q(enabled=True, archived=False)
+                total_count = MeetupEvent.objects.filter(Q(owner=actor) | visible_events).count()
+            if action != 'mine':
+                response = self.public_action(request, actor, action, data, MeetupEvent.objects.filter(owners))
+                if action == 'state':
+                    response.data['total_count'] = total_count
+                return response
         if action == 'mine':
             hidden_ids = self.rental_mistrust_owner_ids(actor)
-            owned = MeetupEvent.objects.filter(owner=actor).annotate(
+            owned = MeetupEvent.objects.filter(owner=actor).select_related('owner__profile').annotate(
                 count=Count('meetupassignment', filter=(
                     Q(meetupassignment__in=current_meetup_assignments())
                     & ~Q(meetupassignment__user_id__in=hidden_ids)
                 )),
             )
             marks = {mark.event_id: mark for mark in MeetupPlaceMark.objects.filter(user=actor, event__owner=actor)}
-            return Response({'events': [
-                dict(event_data(event), title=event.title or event.address, status=event.status,
-                     enabled=event.enabled, count=event.count,
+            current = self.current_assignment(actor, MeetupEvent.objects.filter(owners | Q(owner=actor), archived=False))
+            return Response({'total_count': total_count, 'assignment': event_data(current.event if current else None), 'events': [
+                dict(map_event_data(event, request), count=event.count, owned=True,
                      liked=bool(event.pk in marks and marks[event.pk].liked),
                      excluded=bool(event.pk in marks and marks[event.pk].excluded))
                 for event in owned.order_by('pk')
@@ -450,7 +471,7 @@ class MeetupsAPI(RentalVisibilityMixin, APIView):
             )
         assignments.exclude(pk=assignment.pk).delete()
         transaction.on_commit(lambda: send_assignment(actor, event), robust=True)
-        if current is None or current.event_id != event.pk or len(previous) > 1:
-            affected = {event.pk} | {previous_assignment.event_id for previous_assignment in previous}
+        affected = {event.pk} ^ {previous_assignment.event_id for previous_assignment in previous}
+        if affected:
             transaction.on_commit(lambda: notify_owners(affected), robust=True)
         return Response({'status': 'assigned', 'assignment': event_data(event)})

@@ -2038,7 +2038,7 @@
               }
             }
             if (!group) {
-              group = { coords: coords, x: x, y: y, index: index, points: [] };
+              group = { coords: coords, x: x, y: y, index: index, points: [], indexes: [] };
               anchors.set(column + ',' + row, group);
               groups.push(group);
             }
@@ -2046,6 +2046,7 @@
           }
           if (viewerUuid && point.uuid === viewerUuid) group.index = index;
           group.points.push(point);
+          group.indexes.push(index);
         });
         return groups;
       }
@@ -2084,26 +2085,13 @@
         });
         if (!state.groupEveningVisible) marker.addTo(state.map);
         if (count > 1) {
-          marker.bindPopup(document.createElement('div'));
-          marker.on('popupopen', function () {
-            var card = document.createElement('div');
-            card.className = 'group-profile-card group-point-roster';
-            group.points.forEach(function (member) {
-              var item = document.createElement('details');
-              var label = document.createElement('summary');
-              label.textContent = member === own ? 'Вы' : member.title || member.first_name || 'Участник';
-              item.appendChild(label);
-              item.addEventListener('toggle', function () {
-                if (item.open && item.children.length === 1) {
-                  if (member === own) item.appendChild(groupOwnPointPopup());
-                  else if (member.uuid) item.appendChild(groupProfilePopup(member, marker));
-                  else if (member.popup) marker.setPopupContent(member.popup);
-                }
-                if (marker.isPopupOpen()) marker.getPopup().update();
-              });
-              card.appendChild(item);
-            });
-            marker.setPopupContent(card);
+          marker.on('click', function () {
+            var zoom = state.map.getZoom(), maxZoom = state.map.getMaxZoom();
+            state.map.setView(coords, Math.min(zoom + 2, maxZoom));
+            if (zoom === maxZoom) {
+              expandedGroupIndex = group.index;
+              renderGroupMarkers();
+            }
           });
         } else if (own) marker.bindPopup(groupOwnPointPopup);
         else if (point.uuid) {
@@ -2113,8 +2101,27 @@
         state.markers[group.index] = marker;
       }
       var renderedGroups = new Map();
+      var expandedGroupIndex;
       function renderGroupMarkers() {
-        var groups = new Map(clusterGroupPoints().map(function (group) { return [group.index, group]; }));
+        if (expandedGroupIndex !== undefined && state.map.getZoom() < state.map.getMaxZoom()) expandedGroupIndex = undefined;
+        var groups = new Map();
+        clusterGroupPoints().forEach(function (group) {
+          if (group.index !== expandedGroupIndex || group.points.length < 2) {
+            groups.set(group.index, group);
+            return;
+          }
+          var center = state.map.project(group.coords);
+          var radius = Math.max(48, 24 / Math.sin(Math.PI / group.points.length));
+          group.points.forEach(function (point, member) {
+            var angle = 2 * Math.PI * member / group.points.length;
+            var displayed = state.map.unproject({
+              x: center.x + radius * Math.cos(angle),
+              y: center.y + radius * Math.sin(angle)
+            });
+            var index = group.indexes[member];
+            groups.set(index, { coords: [displayed.lat, displayed.lng], index: index, points: [point] });
+          });
+        });
         renderedGroups.forEach(function (previous, index) {
           var group = groups.get(index);
           if (group && group.coords[0] === previous.coords[0] && group.coords[1] === previous.coords[1] &&
@@ -2579,7 +2586,7 @@
       return 'https://t.me/' + encodeURIComponent(eveningBotUsername) + '?startapp=' + encodeURIComponent('e_' + id);
     }
 
-    function meetupCard(place, mine, params, request, marker, assignedEvent) {
+    function meetupCard(place, params, request, marker, assignedEvent) {
       var card = document.createElement('div');
       card.style.maxHeight = '60vh';
       card.style.overflowY = 'auto';
@@ -2596,7 +2603,7 @@
       var readOnly = params.shared && place.read_only;
       var actions = document.createElement('div');
       actions.className = 'meetup-card-actions';
-      var placeStatus = mine ? { enabled: 'Включён', disabled: 'Выключен', archived: 'В архиве' }[place.status] || '' : '';
+      var placeStatus = place.owned ? { enabled: 'Включён', disabled: 'Выключен', archived: 'В архиве' }[place.status] || '' : '';
       status.textContent = readOnly ? 'Ивент выключен. Выбрать его сейчас нельзя.' : placeStatus;
       card.appendChild(actions);
       card.appendChild(status);
@@ -2618,10 +2625,11 @@
           var hadFocus = document.activeElement === button;
           Array.from(actions.children).forEach(function (control) { control.disabled = true; });
           try {
+            var sharedAction = params.shared && action === 'place';
             var response = await serviceAuthRequest('/api/group/evening/meetups/', {
-              method: 'POST', json: Object.assign({}, params, fields, { action: action },
-                params.shared ? { public_id: place.public_id } : { event_id: place.id },
-                mine && !params.shared && action === 'place' ? { mine: true } : {})
+              method: 'POST', json: Object.assign({}, sharedAction || !params.shared ? params : {},
+                fields, { action: action }, sharedAction ? { public_id: place.public_id } : { event_id: place.id },
+                place.owned && !sharedAction && action === 'place' ? { mine: true } : {})
             });
             if (!response.ok) throw new Error('write failed');
             if (request !== eveningRequest || !eveningActive) return;
@@ -2646,11 +2654,11 @@
         actions.appendChild(button);
         return button;
       }
-      if (!readOnly && (!mine || place.status === 'enabled')) {
+      if (!readOnly && place.status === 'enabled') {
         addAction('Нравится', 'place', { mark: 'liked', value: !place.liked }, Boolean(place.liked));
         addAction('Исключить', 'place', { mark: 'excluded', value: !place.excluded }, Boolean(place.excluded));
       }
-      if (!readOnly && mine && place.status !== 'archived') {
+      if (place.owned && place.status !== 'archived') {
         addAction('Активен', 'toggle', { value: place.status !== 'enabled' }, place.status === 'enabled');
         addAction('Архивировать', 'archive');
         addAction('Изменить место', 'move');
@@ -2776,6 +2784,7 @@
       $('groupFit').hidden = !state.groupFitAvailable;
       clearEvening();
       el.groupEvening.setAttribute('aria-pressed', 'false');
+      renderSummary();
       eveningControls();
       if (wasActive) renderServiceOwnPoint();
     }
@@ -3020,7 +3029,7 @@
         var results = await Promise.all([
           eventChat ? serviceAuthRequest('/api/group/evening/', { params: { chat_id: eventChat } }).catch(function () {}) : null,
           overlayChat ? loadEveningOffers(overlayChat, request) : [], loadEveningBot(),
-          serviceAuthRequest('/api/group/evening/meetups/', { params: mine ? { action: 'mine' } : params }).catch(function () {}),
+          serviceAuthRequest('/api/group/evening/meetups/', { params: mine ? Object.assign({}, params, { action: 'mine' }) : params }).catch(function () {}),
           overlayChat && groupLoad,
           selectedEvent ? serviceAuthRequest('/api/group/evening/meetups/', { params: Object.assign(
             { action: 'shared', event_id: selectedEvent }, sharedEveningToken ? { share_token: sharedEveningToken } : {}
@@ -3082,11 +3091,12 @@
               title: place.title || place.address,
               icon: eveningEventIcon(place, assignedEvent)
             }).addTo(state.map);
-            marker.bindPopup(meetupCard(place, mine, isSharedEvent ? { shared: true } : params, request, marker, assignedEvent));
+            marker.bindPopup(meetupCard(place, isSharedEvent ? { shared: true } : params, request, marker, assignedEvent));
             eveningMarkers.push(marker);
             meetupEventMarkers.push({ id: place.id, coords: coords, marker: marker });
             if (isSharedEvent) sharedMarker = marker;
           });
+          renderSummary();
           if (selectedEvent && sharedMarker) {
             eveningFitDone = true;
             state.map.setView(serviceCoordinates(sharedPlace), 16, { animate: false });
@@ -3308,8 +3318,15 @@
     summary.setAttribute('aria-live', 'polite');
     var visibleCount;
     function renderSummary() {
+      var count = visibleCount;
+      if (eveningActive) {
+        var visibleEvents = meetupEventMarkers.length;
+        count = meetupData
+          ? visibleEvents + '/' + Math.max(visibleEvents, meetupData.total_count ?? meetupData.events?.length ?? 0)
+          : undefined;
+      }
       var title = (sources.open ? 'Свернуть' : 'Фильтр') +
-        (visibleCount === undefined ? '' : ' (' + visibleCount + ')');
+        (count === undefined ? '' : ' (' + count + ')');
       if (summary.textContent !== title) summary.textContent = title;
     }
     renderSummary();
