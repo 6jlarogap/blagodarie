@@ -2387,7 +2387,9 @@
     meetupAdd.type = 'button';
     meetupAdd.id = 'meetupAdd';
     meetupAdd.className = 'button secondary';
-    meetupAdd.textContent = 'Добавить ивент';
+    meetupAdd.textContent = '+';
+    meetupAdd.setAttribute('aria-label', 'Добавить ивент');
+    meetupAdd.title = 'Добавить ивент';
     meetupAdd.hidden = true;
     var groupOffersActive = false;
     var groupOffers = document.createElement('button');
@@ -2455,7 +2457,7 @@
     });
     meetupOwnStatus.addEventListener('change', reloadMeetupSelection);
     meetupFilter.hidden = meetupOwnStatus.hidden = true;
-    el.profilePointMenu.appendChild(meetupAdd);
+
     var eveningActive = false, eveningBotUsername = '';
     var eveningMarkers = [], eveningTimer, eveningRequest = 0, eveningOwn = false, eveningOwnCoords = null, eveningBot;
     var meetupEventMarkers = [];
@@ -2499,7 +2501,10 @@
     });
     meetupResult.appendChild(meetupStatus);
     meetupResult.appendChild(meetupResultClose);
-    document.body.appendChild(meetupGo);
+    var meetupActions = document.createElement('div');
+    meetupActions.id = 'meetupActions';
+    meetupActions.append(meetupGo, meetupAdd);
+    document.body.appendChild(meetupActions);
     document.body.appendChild(meetupResult);
     function validEveningChat(id) {
       return /^-?[1-9]\d*$/.test(id || '');
@@ -2620,6 +2625,7 @@
       groupOffers.hidden = !authenticated || !offerGroupChat();
       groupOffers.setAttribute('aria-pressed', String(groupOffersActive));
       var eventsActive = eveningActive && !groupOffersActive;
+      document.body.classList.toggle('events-map-active', eventsActive);
       meetupAdd.hidden = !eventsActive || !authenticated;
       if (!eventsActive) meetupResult.hidden = true;
       var mine = meetupFilter.value === 'mine';
@@ -3193,11 +3199,22 @@
               return;
             }
             var pixel = state.map.project(coords);
-            var key = Math.floor(pixel.x / 48) + ',' + Math.floor(pixel.y / 48);
-            if (!clusters.has(key)) clusters.set(key, []);
-            clusters.get(key).push(event);
+            var cellX = Math.floor(pixel.x / 48);
+            var cellY = Math.floor(pixel.y / 48);
+            for (var x = cellX - 1; x <= cellX + 1; x += 1) {
+              for (var y = cellY - 1; y <= cellY + 1; y += 1) {
+                var nearby = clusters.get(x + ',' + y);
+                if (nearby && Math.abs(nearby.pixel.x - pixel.x) < 48 &&
+                    Math.abs(nearby.pixel.y - pixel.y) < 48) {
+                  nearby.events.push(event);
+                  return;
+                }
+              }
+            }
+            clusters.set(cellX + ',' + cellY, { pixel: pixel, events: [event] });
           });
-          clusters.forEach(function (events) {
+          clusters.forEach(function (cluster) {
+            var events = cluster.events;
             var first = events[0];
             if (events.length === 1) {
               first.marker.bindPopup(meetupCard(first.place, params, request, first.marker, false));

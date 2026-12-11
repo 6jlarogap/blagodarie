@@ -1318,17 +1318,29 @@ h2 {
 .group-map-mode .profile-point-menu:not([hidden]) { display: flex; flex-direction: column; gap: 6px; background: transparent; border: 0; box-shadow: none; pointer-events: none; }
 .group-map-mode .profile-point-menu :is(button, a, select) { pointer-events: auto; }
 .group-map-mode .profile-point-menu :is(button, a, select) { align-self: flex-start; width: fit-content; max-width: 100%; min-width: 48px; min-height: 48px; text-align: left; justify-content: flex-start; margin: 0; color: var(--teal-dark); background: transparent; border-color: var(--line); }
-#meetupGo {
+.events-map-active #groupTrustArrows,
+.events-map-active #groupGraphLink,
+.events-map-active .group-trust-line,
+.events-map-active .group-trust-arrow { display: none; }
+
+#meetupActions {
   position: fixed;
   z-index: 840;
   bottom: calc(114px + max(env(safe-area-inset-bottom, 0px), var(--tg-safe-area-inset-bottom, 0px) + var(--tg-content-safe-area-inset-bottom, 0px)));
   right: calc(12px + max(env(safe-area-inset-right, 0px), var(--tg-safe-area-inset-right, 0px) + var(--tg-content-safe-area-inset-right, 0px)));
+  display: flex;
+  gap: 8px;
+}
+#meetupGo,
+#meetupAdd {
   min-width: 48px;
   min-height: 48px;
 }
 #meetupGo[hidden],
-.map-point-picking #meetupGo,
-.group-map-mode:has(#groupSphere:not([hidden])) #meetupGo { display: none; }
+#meetupAdd[hidden],
+.map-point-picking #meetupActions,
+.group-map-mode:has(#groupSphere:not([hidden])) #meetupActions { display: none; }
+#meetupAdd { font-size: 24px; }
 #meetupResult {
   position: fixed;
   z-index: 840;
