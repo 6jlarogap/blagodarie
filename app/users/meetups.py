@@ -2,6 +2,7 @@ import random
 from collections.abc import Mapping
 from datetime import timedelta
 from html import escape
+from math import asin, cos, radians, sin, sqrt
 
 from django.conf import settings
 from django.contrib.auth.models import User
@@ -60,6 +61,15 @@ def event_data(event):
     }
 
 
+
+
+def within_go_radius(center, event):
+    latitude, longitude = map(radians, center)
+    event_latitude, event_longitude = map(radians, (event.latitude, event.longitude))
+    haversine = sin((event_latitude - latitude) / 2) ** 2 + (
+        cos(latitude) * cos(event_latitude) * sin((event_longitude - longitude) / 2) ** 2
+    )
+    return 2 * 6371 * asin(sqrt(min(1, haversine))) <= 50
 
 
 def map_event_data(event, request):
@@ -194,7 +204,21 @@ class MeetupsAPI(RentalVisibilityMixin, APIView):
             raise NotAuthenticated()
         if action in ('place', 'send_location', 'share_location') and data.get('mine') is True:
             return self.public_action(request, actor, action, data, MeetupEvent.objects.filter(owner=actor))
-        if action in ('state', 'mine', 'go', 'place', 'send_location', 'share_location', 'create'):
+        if data.get('scope') == 'world' and action in ('state', 'mine', 'go', 'place', 'send_location', 'share_location'):
+            world_events = MeetupEvent.objects.filter(
+                Q(group__isnull=True) | Q(group__in=self.member_groups(actor)),
+                enabled=True, owner__is_active=True, owner__profile__owner__isnull=True,
+            ).exclude(archived=True).exclude(owner_id__in=self.rental_mistrust_owner_ids(actor))
+            if action != 'mine':
+                response = self.public_action(request, actor, action, data, world_events)
+                if action == 'state':
+                    response.data['total_count'] = sum(not event['excluded'] for event in response.data['events'])
+                return response
+            owners = Q(pk__in=world_events)
+            total_count = world_events.exclude(
+                meetupplacemark__in=MeetupPlaceMark.objects.filter(user=actor, excluded=True),
+            ).count()
+        elif action in ('state', 'mine', 'go', 'place', 'send_location', 'share_location', 'create'):
             group_map = GroupMapAPI()
             profiles = None
             if action != 'mine' or data.get('chat_id') or data.get('chat_instance') or data.get('scope'):
@@ -283,7 +307,7 @@ class MeetupsAPI(RentalVisibilityMixin, APIView):
                 return self.location_action(actor, event, data)
             return self.place(actor, event, data)
         if action == 'go':
-            return self.go(actor, events, data.get('visible_event_ids'))
+            return self.go(actor, events, data.get('visible_event_ids'), enforce_radius=data.get('scope') == 'world')
         return self.state(request, actor, events)
 
     @staticmethod
@@ -394,7 +418,7 @@ class MeetupsAPI(RentalVisibilityMixin, APIView):
         return Response({'enabled': value})
 
     @transaction.atomic
-    def go(self, actor, events, visible_event_ids):
+    def go(self, actor, events, visible_event_ids, *, enforce_radius=False):
         if not isinstance(visible_event_ids, list) or any(
             type(event_id) is not int or not 0 < event_id < 2 ** 63 for event_id in visible_event_ids
         ):
@@ -402,6 +426,12 @@ class MeetupsAPI(RentalVisibilityMixin, APIView):
 
         # Serialize retries for the actor, and matching within each publication group.
         User.objects.select_for_update().get(pk=actor.pk)
+        if enforce_radius:
+            center = Profile.objects.filter(
+                user=actor, latitude__range=(-90, 90), longitude__range=(-180, 180),
+            ).values_list('latitude', 'longitude').first()
+            if center is None:
+                return Response({'status': 'no_match', 'assignment': None})
         assignments = MeetupAssignment.objects.filter(user=actor)
         previous = list(assignments.order_by('-assigned_at', '-pk').only('event_id', 'group_id'))
         current = previous[0] if previous else None
@@ -409,11 +439,15 @@ class MeetupsAPI(RentalVisibilityMixin, APIView):
         candidates = events.filter(pk__in=visible_event_ids, enabled=True).exclude(
             owner_id__in=hidden_ids,
         ).exclude(meetupplacemark__in=MeetupPlaceMark.objects.filter(user=actor, excluded=True))
+        if enforce_radius:
+            candidates = candidates.filter(latitude__range=(-90, 90), longitude__range=(-180, 180))
         groups = TgGroup.objects.filter(
             Q(pk__in=candidates.values('group_id')) | Q(pk__in={assignment.group_id for assignment in previous}),
         )
         list(groups.order_by('pk').select_for_update().values_list('pk', flat=True))
         candidates = list(candidates.order_by('pk').select_for_update(of=('self',)))
+        if enforce_radius:
+            candidates = [candidate for candidate in candidates if within_go_radius(center, candidate)]
         now = timezone.now()
         traces = list(current_meetup_assignments().filter(
             event__in=candidates, assigned_at__gt=now - timedelta(hours=4),
