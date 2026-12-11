@@ -206,7 +206,6 @@ class MeetupsAPI(RentalVisibilityMixin, APIView):
             return self.public_action(request, actor, action, data, MeetupEvent.objects.filter(owner=actor))
         if data.get('scope') == 'world' and action in ('state', 'mine', 'go', 'place', 'send_location', 'share_location'):
             world_events = MeetupEvent.objects.filter(
-                Q(group__isnull=True) | Q(group__in=self.member_groups(actor)),
                 enabled=True, owner__is_active=True, owner__profile__owner__isnull=True,
             ).exclude(archived=True).exclude(owner_id__in=self.rental_mistrust_owner_ids(actor))
             if action != 'mine':
