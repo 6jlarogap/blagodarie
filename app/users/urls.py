@@ -1,4 +1,4 @@
-from django.urls import re_path
+from django.urls import include, re_path
 from django.views.generic.base import RedirectView
 
 from django.conf import settings
@@ -12,6 +12,7 @@ from .service_maps import GroupMapAPI, ServiceMapAPI, ServiceParticipantsAPI, Se
 urlpatterns = [
     re_path(r'^api/group/evening/?$', EveningAPI.as_view()),
     re_path(r'^api/group/evening/meetups/?$', MeetupsAPI.as_view()),
+    re_path(r'^api/group/evening/dating/', include('users.dating_urls')),
     re_path(r'^api/group/map/?$', GroupMapAPI.as_view()),
     re_path(r'^api/service/map/?$', ServiceMapAPI.as_view()),
     re_path(r'^api/service/participants/?$', ServiceParticipantsAPI.as_view()),

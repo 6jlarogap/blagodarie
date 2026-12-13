@@ -3,6 +3,8 @@ django-debug-toolbar
 
 djangorestframework
 django-cors-headers
+qrcode==7.4.2
+networkx>=2.5,<4
 
 redis
 django-redis

@@ -3134,3 +3134,57 @@ class MeetupAssignment(models.Model):
                                     name='users_meetup_assignment_no_group'),
         ]
         indexes = [models.Index(fields=('group', 'assigned_at'), name='users_meetup_recent_idx')]
+
+
+class DatingProfile(models.Model):
+    profile = models.OneToOneField(Profile, on_delete=models.CASCADE)
+    settings = models.JSONField(default=dict)
+
+
+class DatingInvitation(models.Model):
+    inviter = models.ForeignKey(Profile, on_delete=models.CASCADE)
+    date = models.DateField(null=True, blank=True)
+    token = models.CharField(max_length=64, unique=True)
+    selected_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        unique_together = (('inviter', 'date'),)
+        constraints = [models.UniqueConstraint(fields=['inviter'], condition=models.Q(date__isnull=True),
+                                               name='dating_invite_current_inviter')]
+
+
+class DatingInvitationAcceptance(models.Model):
+    recipient = models.ForeignKey(Profile, on_delete=models.CASCADE)
+    inviter = models.ForeignKey(Profile, on_delete=models.CASCADE, related_name='+')
+    invite = models.CharField(max_length=64)
+    date = models.DateField(null=True, blank=True)
+    accepted_at = models.DateTimeField(auto_now_add=True)
+    joined_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        unique_together = (('recipient', 'date'),)
+        constraints = [
+            models.UniqueConstraint(fields=['recipient'], condition=models.Q(date__isnull=True, joined_at__isnull=True),
+                                    name='dating_invite_current_pending'),
+            models.UniqueConstraint(fields=['recipient', 'invite'], condition=models.Q(date__isnull=True),
+                                    name='dating_invite_current_attribution'),
+        ]
+
+
+class DatingEvening(models.Model):
+    event = models.OneToOneField(MeetupEvent, on_delete=models.CASCADE)
+    starts_at = models.DateTimeField()
+    ends_at = models.DateTimeField()
+    enabled = models.BooleanField(default=False)
+    price = models.CharField(max_length=100, blank=True)
+    entry_terms = models.CharField(max_length=300, blank=True)
+    landmark = models.CharField(max_length=300, blank=True)
+
+
+class DatingGame(models.Model):
+    state = models.JSONField(default=dict, blank=True)
+
+
+class DatingLobby(models.Model):
+    date = models.DateField(unique=True)
+    state = models.JSONField(default=dict)

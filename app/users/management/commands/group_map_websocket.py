@@ -16,6 +16,9 @@ from websockets.asyncio.server import serve
 from users.group_map_events import CHANNEL, telegram_chat_ids
 
 
+from users.dating_live import CHANNEL as DATING_CHANNEL
+
+
 logger = logging.getLogger(__name__)
 ORIGINS = ('https://map.doverabot.ru', 'https://doverabot.ru')
 VOTE_ORIGIN = 'https://api.doverabot.ru'
@@ -53,13 +56,30 @@ def authorized_chats(token, chat_ids):
         close_old_connections()
 
 
+@sync_to_async
+def dating_authorized(token):
+    close_old_connections()
+    try:
+        TokenAuthentication().authenticate_credentials(token)
+        return True
+    except AuthenticationFailed:
+        return False
+    finally:
+        close_old_connections()
+
+
 async def relay(connections):
     while True:
         try:
             async with redis.Redis(**settings.REDIS_TOKEN_CONNECT) as client:
                 async with client.pubsub() as feed:
-                    await feed.subscribe(CHANNEL)
+                    await feed.subscribe(CHANNEL, DATING_CHANNEL)
                     async for message in feed.listen():
+                        if message['channel'] in (DATING_CHANNEL, DATING_CHANNEL.encode()):
+                            for connection in connections:
+                                if connection.dating:
+                                    connection.update.set()
+                            continue
                         if message['type'] == 'subscribe':
                             for connection in connections:
                                 if connection.allowed:
@@ -81,6 +101,8 @@ async def relay(connections):
 
 
 class Connection:
+    dating = False
+
     def __init__(self, socket):
         self.socket = socket
         self.update = asyncio.Event()
@@ -90,8 +112,22 @@ class Connection:
 
     async def read(self):
         async for frame in self.socket:
+            if self.dating:
+                await self.socket.close(1008)
+                return
             requested = subscription(frame)
             if requested is None:
+                try:
+                    data = json.loads(frame)
+                except (ValueError, TypeError):
+                    data = None
+                if (not self.version and isinstance(data, dict) and data.get('type') == 'dating'
+                        and isinstance(data.get('token'), str) and re.fullmatch('[a-f0-9]{40}', data['token'])):
+                    self.token = data['token']
+                    self.dating = True
+                    self.version += 1
+                    self.update.set()
+                    continue
                 await self.socket.close(1008)
                 return
             self.token, self.chats = requested
@@ -111,6 +147,14 @@ class Connection:
             if version == 0:
                 await self.socket.close(1008)
                 return
+            if self.dating:
+                if not await dating_authorized(self.token):
+                    await self.socket.close(1008)
+                    return
+                if refresh:
+                    await self.socket.send('{"type":"refresh"}' if last_version else '{"type":"subscribed"}')
+                last_version = version
+                continue
             allowed = await authorized_chats(self.token, self.chats)
             if version != self.version:
                 continue

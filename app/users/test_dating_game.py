@@ -1,0 +1,309 @@
+from datetime import datetime, timedelta, timezone
+from unittest import TestCase
+from unittest.mock import patch
+
+from django.contrib.auth import get_user_model
+from django.test import TestCase as DjangoTestCase
+from django.test import override_settings
+from rest_framework.test import APIClient
+
+from . import dating_game as game
+from .dating_round import DatingActionError
+from .models import DatingInvitationAcceptance, Profile
+
+
+class DatingGameTest(TestCase):
+    def setUp(self):
+        self.now = datetime(2026, 12, 13, 18, tzinfo=timezone.utc)
+        self.state = {}
+        self.advance()
+        self.point = {'latitude': 52.52, 'longitude': 13.405}
+
+    def allowed(self, first, second):
+        return all(
+            target not in self.state.get('blocks', {}).get(actor, [])
+            for actor, target in ((first, second), (second, first))
+        )
+
+    def advance(self):
+        game.advance(self.state, self.now, self.allowed)
+
+    def view(self, actor):
+        return game.view(self.state, actor, self.now, self.allowed)
+
+    def move(self, actor, **position):
+        self.act(actor, 'movement_started')
+        self.act(actor, 'position', **position)
+
+    def act(self, actor, action, **data):
+        pair = self.view(actor)['pair']
+        game.act(
+            self.state, actor, {
+                'action': action, 'round_closes_at': self.state['round_closes_at'],
+                'pair_id': pair['id'] if pair else None, **data,
+            }, self.now, self.allowed,
+            {'age': 28, 'gender': 'female' if actor == '1' else 'male', 'pseudonym': actor},
+        )
+
+    def test_ninth_participant_can_join(self):
+        for actor in map(str, range(1, 10)):
+            self.act(actor, 'join', **self.point)
+
+        self.assertTrue(self.view('9')['joined'])
+
+    def draw(self):
+        for actor in ('1', '2'):
+            self.act(actor, 'join', **self.point)
+        for actor in ('1', '2'):
+            self.act(actor, 'like', person_id=self.view(actor)['participants'][0]['person_id'])
+        self.now += timedelta(minutes=5)
+        self.advance()
+
+    def test_round_clears_and_overlap_requires_both_manual_stops(self):
+        self.draw()
+        self.assertFalse(self.view('1')['joined'])
+        self.assertEqual(self.view('1')['participants'], [])
+        with self.assertRaises(DatingActionError):
+            self.act('1', 'position', **self.point)
+        self.move('1', **self.point)
+        self.assertIsNone(self.view('2')['pair']['overlap_started_at'])
+        self.move('2', latitude=52.5201, longitude=13.405)
+        self.now += timedelta(seconds=2)
+        self.advance()
+        self.assertIsNone(self.view('2')['pair']['place'])
+        self.act('2', 'movement_started')
+        self.now += timedelta(seconds=3)
+        self.advance()
+        self.assertIsNone(self.view('1')['pair']['place'])
+        self.act('2', 'position', latitude=52.5202, longitude=13.405)
+        self.now += timedelta(seconds=3)
+        self.advance()
+        self.assertEqual(self.view('2')['pair']['place'], self.point)
+
+    def test_next_slots_cross_midnight_and_limit_selection_to_24(self):
+        late = self.now.replace(hour=23, minute=45)
+        slots = game.next_slots(late)
+        midnight = (late + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+        self.assertEqual(slots, [(midnight + timedelta(minutes=30 * i)).isoformat() for i in range(24)])
+
+        self.draw()
+        for actor in ('1', '2'):
+            self.move(actor, **self.point)
+        self.now += timedelta(seconds=3)
+        self.advance()
+        unavailable = game.next_slots(self.now + timedelta(minutes=30))[-1]
+        with self.assertRaises(DatingActionError):
+            self.act('1', 'select_slots', slots=[unavailable])
+
+    def test_confirmation_tracks_earliest_choice_and_rejection_releases_both(self):
+        self.draw()
+        for actor in ('1', '2'):
+            self.move(actor, **self.point)
+        self.now += timedelta(seconds=3)
+        self.advance()
+        early, middle, late = self.view('1')['pair']['available_slots'][:3]
+        self.act('1', 'select_slots', slots=[early, middle, late])
+        self.act('2', 'select_slots', slots=[early, middle, late])
+        self.act('1', 'confirm', slot=early, place=self.point)
+        self.act('2', 'select_slots', slots=[early, middle])
+        self.assertTrue(self.view('1')['pair']['my_confirmed'])
+        self.act('2', 'select_slots', slots=[middle])
+        self.assertFalse(self.view('1')['pair']['my_confirmed'])
+        with self.assertRaises(DatingActionError):
+            self.act('2', 'confirm', slot=early, place=self.point)
+        self.act('1', 'confirm', slot=middle, place=self.point)
+        with self.assertRaises(DatingActionError):
+            self.act('1', 'answer', yes=True)
+        self.act('2', 'confirm', slot=middle, place=self.point)
+        self.assertEqual(self.view('1')['pair']['stage'], 'followup')
+        self.assertEqual(self.view('1')['pair']['earliest_slot'], middle)
+        self.act('1', 'answer', yes=True)
+        self.assertFalse(self.view('2')['pair']['my_showed_interest'])
+        with self.assertRaises(DatingActionError):
+            self.act('2', 'join', **self.point)
+        self.act('1', 'answer', yes=False)
+        for actor in ('1', '2'):
+            self.assertEqual(self.view(actor)['pair']['close_reason'], 'followup_declined')
+            self.assertFalse(self.view(actor)['joined'])
+            self.act(actor, 'join', **self.point)
+
+    def test_one_way_like_clears_without_pair(self):
+        for actor in ('1', '2'):
+            self.act(actor, 'join', **self.point)
+        self.act('1', 'like', person_id=self.view('1')['participants'][0]['person_id'])
+        self.now += timedelta(minutes=5)
+        self.advance()
+        for actor in ('1', '2'):
+            self.assertIsNone(self.view(actor)['pair'])
+            self.assertFalse(self.view(actor)['joined'])
+
+    def test_two_yes_reopen_same_participants_with_fresh_pair_id(self):
+        self.draw()
+        for actor in ('1', '2'):
+            self.move(actor, **self.point)
+        self.now += timedelta(seconds=3)
+        self.advance()
+        first_pair = self.view('1')['pair']
+        slot = first_pair['available_slots'][0]
+        for actor in ('1', '2'):
+            self.act(actor, 'select_slots', slots=[slot])
+        for actor in ('1', '2'):
+            self.act(actor, 'confirm', slot=slot, place=self.point)
+        for actor in ('1', '2'):
+            self.act(actor, 'answer', yes=True)
+        repeated = self.view('1')['pair']
+        self.assertNotEqual(repeated['id'], first_pair['id'])
+        self.assertEqual(self.view('2')['pair']['id'], repeated['id'])
+        self.assertEqual(repeated['stage'], 'place')
+        self.assertEqual(repeated['my_slots'], [])
+        self.assertFalse(repeated['my_showed_interest'])
+        with self.assertRaises(DatingActionError):
+            self.act('1', 'movement_started', pair_id=first_pair['id'])
+
+    def test_expired_pair_requires_explicit_reentry(self):
+        self.draw()
+        self.now += timedelta(minutes=5)
+        self.advance()
+        self.assertEqual(self.view('1')['pair']['close_reason'], 'round_timeout')
+        self.assertFalse(self.view('1')['joined'])
+        self.act('1', 'join', **self.point)
+        self.assertTrue(self.view('1')['joined'])
+
+    def test_block_erases_pair_details_and_rejoin_prunes_receipt(self):
+        self.draw()
+        for actor in ('1', '2'):
+            self.move(actor, **self.point)
+        self.now += timedelta(seconds=3)
+        self.advance()
+        pair_id = self.view('1')['pair']['id']
+        slot = self.view('1')['pair']['available_slots'][0]
+        self.act('1', 'select_slots', slots=[slot])
+        self.act('1', 'block')
+        self.assertEqual(self.state['pairs'][pair_id], {
+            'id': pair_id, 'people': ['1', '2'], 'stage': 'closed',
+            'deadline_at': None, 'close_reason': 'unavailable',
+        })
+        self.assertEqual(self.view('2')['game_point'], self.point)
+        self.act('1', 'join', **self.point)
+        self.assertIsNone(self.view('1')['pair'])
+        self.assertEqual(self.view('2')['pair']['id'], pair_id)
+        with self.assertRaises(DatingActionError):
+            self.act('2', 'cancel', pair_id=pair_id)
+        with self.assertRaises(DatingActionError):
+            self.act('2', 'block', pair_id=pair_id)
+        self.assertTrue(self.view('1')['joined'])
+        self.act('2', 'join', **self.point)
+        self.assertNotIn(pair_id, self.state['pairs'])
+        self.assertEqual(self.view('1')['participants'], [])
+        self.assertEqual(self.view('2')['participants'], [])
+
+
+@override_settings(TIME_ZONE='UTC', USE_TZ=False, SEND_TO_TELEGRAM=False,
+                   TELEGRAM_BOT_USERNAME='dating_test_bot')
+class DatingGameAPITest(DjangoTestCase):
+    base = '/api/group/evening/dating/'
+    url = base + 'lobby/'
+
+    def setUp(self):
+        self.client = APIClient()
+        self.first = self.create_user('first')
+        self.second = self.create_user('second')
+        self.observer = self.create_user('observer')
+        timer = patch('users.dating_game_api.timezone.now', return_value=datetime(2026, 12, 13, 18))
+        self.clock = timer.start()
+        self.addCleanup(timer.stop)
+
+    def create_user(self, username):
+        user = get_user_model().objects.create_user(username=username)
+        Profile.objects.get_or_create(user=user)
+        return user
+
+    def read(self, user):
+        self.client.force_authenticate(user)
+        response = self.client.get(self.url)
+        self.assertEqual(response.status_code, 200, response.data)
+        return response.data
+
+    def post(self, user, action, status=200, **data):
+        self.client.force_authenticate(user)
+        response = self.client.post(self.url, {'action': action, **data}, format='json')
+        self.assertEqual(response.status_code, status, response.data)
+        return response.data
+
+    def join(self, user, closes_at):
+        return self.post(
+            user, 'join', round_closes_at=closes_at, latitude=52.52, longitude=13.405,
+            age=25, gender='female' if user == self.first else 'male', adult_confirmed=True,
+        )
+
+    def test_explicit_publication_private_like_retry_and_pair_authorization(self):
+        anonymous = self.client.get(self.url)
+        self.assertIn(anonymous.status_code, (401, 403))
+        initial = self.read(self.first)
+        closes_at = initial['round_closes_at']
+        self.assertIsNone(self.read(self.observer)['game_point'])
+        self.assertEqual(self.read(self.observer)['participant_count'], 0)
+        self.post(self.first, 'join', status=400, round_closes_at=closes_at,
+                  age=25, gender='other', latitude=52.52, longitude=13.405)
+        with self.captureOnCommitCallbacks() as callbacks:
+            self.join(self.first, closes_at)
+        self.assertEqual(len(callbacks), 1)
+        self.assertEqual(self.read(self.observer)['participant_count'], 1)
+        self.assertEqual(self.read(self.observer)['participants'], [])
+        self.join(self.second, closes_at)
+        for actor in (self.first, self.second):
+            target = self.read(actor)['participants'][0]['person_id']
+            with self.captureOnCommitCallbacks() as quiet:
+                for _ in range(2):
+                    self.post(actor, 'like', round_closes_at=closes_at, person_id=target)
+            self.assertEqual(quiet, [])
+
+        self.clock.return_value += timedelta(minutes=5)
+        pair = self.read(self.first)['pair']
+        self.assertEqual(pair['stage'], 'place')
+        self.assertEqual(self.read(self.second)['pair']['id'], pair['id'])
+        self.assertIsNone(self.read(self.observer)['pair'])
+        self.post(self.observer, 'cancel', status=400, pair_id=pair['id'])
+        self.post(self.first, 'join', status=400, round_closes_at=closes_at,
+                  latitude=52.52, longitude=13.405)
+
+    def test_requires_an_explicit_supported_gender_and_rejects_report_action(self):
+        initial = self.read(self.first)
+        self.assertIsNone(initial['profile']['gender'])
+        entry = dict(round_closes_at=initial['round_closes_at'], latitude=52.52, longitude=13.405,
+                     age=25, adult_confirmed=True)
+        self.post(self.first, 'join', status=400, **entry)
+        self.post(self.first, 'join', status=400, gender='other', **entry)
+        joined = self.post(self.first, 'join', gender='male', **entry)
+        self.assertEqual(joined['profile']['gender'], 'male')
+        self.post(self.first, 'report', status=400, round_closes_at=initial['round_closes_at'])
+
+    def test_current_invitation_crosses_midnight_and_attributes_join(self):
+        self.client.force_authenticate(self.first)
+        scope = {'current_lobby': True}
+        invite = self.client.post(self.base + 'invite/', scope, format='json')
+        self.assertIn(invite.status_code, (200, 201), invite.data)
+        self.assertNotIn('date', invite.data)
+        self.clock.return_value += timedelta(days=1)
+        repeated = self.client.post(self.base + 'invite/', scope, format='json')
+        self.assertEqual(repeated.data['start_param'], invite.data['start_param'])
+        preview = self.base + f"invite/{invite.data['start_param']}/"
+        self.client.force_authenticate(self.second)
+        accepted = self.client.post(preview, {}, format='json')
+        self.assertEqual(accepted.status_code, 200, accepted.data)
+        self.assertNotIn('event_id', accepted.data)
+        self.assertNotIn('date', accepted.data)
+        record = DatingInvitationAcceptance.objects.get(recipient=self.second.profile)
+        self.assertIsNone(record.date)
+        self.assertIsNone(record.joined_at)
+        self.join(self.second, self.read(self.second)['round_closes_at'])
+        record.refresh_from_db()
+        self.assertIsNotNone(record.joined_at)
+        self.client.force_authenticate(self.first)
+        self.assertEqual(self.client.delete(self.base + 'invite/?current_lobby=1').status_code, 204)
+        reissued = self.client.post(self.base + 'invite/', scope, format='json')
+        self.assertNotEqual(reissued.data['start_param'], invite.data['start_param'])
+        self.client.force_authenticate(self.second)
+        self.assertEqual(self.client.get(preview).status_code, 404)
+        accepted = self.client.post(self.base + f"invite/{reissued.data['start_param']}/", {}, format='json')
+        self.assertEqual(accepted.status_code, 200, accepted.data)

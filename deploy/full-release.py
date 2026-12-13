@@ -27,6 +27,7 @@ RELEASE_MIGRATIONS = {
     ('users', '0077_meetup_suggestions_and_public_id'): '0076_meetup_event_management',
     ('users', '0078_dating_evening'): '0077_meetup_suggestions_and_public_id',
     ('users', '0079_dating_game'): '0078_dating_evening',
+    ('users', '0080_current_dating_invitation'): '0079_dating_game',
     ('wote', '0005_live_vote'): '0004_alter_video_source',
     ('wote', '0006_telegram_video_chat'): '0005_live_vote',
 }

@@ -923,6 +923,18 @@ async def cmd_start(message: Message, state: FSMContext):
             else:
                 await message.reply('Ссылка устарела или не найдена. Получите новую.')
 
+    elif re.fullmatch(r'dating_[A-Za-z0-9_-]{1,57}', arg):
+        if not response_sender['is_active']:
+            await message.reply(Misc.MSG_NOT_SENDER_NOT_ACTIVE)
+            return
+        if response_sender.get('created'):
+            await state.update_data(meetgame_payload=arg, meet_id=None)
+            await show_start(message, state)
+        else:
+            await message.answer(
+                'Чтобы принять приглашение, откройте игру.',
+                reply_markup=InlineKeyboardMarkup(inline_keyboard=[[Misc.meetgame_launch_button(arg)]]),
+            )
     elif m := re.search(r'^m\-([0-9a-z]{11})$', arg, flags=re.I):
         if not response_sender['is_active']:
             await message.reply(Misc.MSG_NOT_SENDER_NOT_ACTIVE)
@@ -1657,6 +1669,14 @@ async def cbq_agree_to_rules(callback: CallbackQuery, state: FSMContext):
         return
     data = await state.get_data()
     meet_id = data.get('meet_id')
+    if not meet_id and (payload := data.get('meetgame_payload')):
+        await state.clear()
+        await callback.answer()
+        await callback.message.answer(
+            'Чтобы принять приглашение, откройте игру.',
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[Misc.meetgame_launch_button(payload)]]),
+        )
+        return
     if meet_id:
         profile_to = await MeetId.profile_by_meetId(meet_id)
         await state.clear()

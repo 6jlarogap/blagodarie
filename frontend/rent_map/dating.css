@@ -1,0 +1,416 @@
+.dating-panel,
+.dating-dialog {
+    --dating-ink: #20352d;
+    --dating-green: #24674d;
+    --dating-edge: #c9d8ce;
+    box-sizing: border-box;
+    color: var(--dating-ink);
+    background: #f7faf6;
+    border: 1px solid var(--dating-edge);
+    border-radius: 16px;
+    box-shadow: 0 8px 32px #14352b2e;
+    font: 16px/1.5 system-ui, sans-serif;
+}
+
+.dating-panel {
+    position: fixed;
+    z-index: 1200;
+    inset-inline: max(10px, env(safe-area-inset-left)) max(10px, env(safe-area-inset-right));
+    inset-block-end: max(10px, env(safe-area-inset-bottom));
+    max-width: 425px;
+    max-height: min(78vh, calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 24px));
+    overflow: auto;
+    padding: 16px;
+}
+
+.dating-dialog {
+    inline-size: min(420px, 100% - 32px - env(safe-area-inset-left) - env(safe-area-inset-right));
+    max-block-size: calc(100dvh - 24px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+    overflow: auto;
+    padding: 20px;
+    margin: auto;
+}
+
+.dating-dialog::backdrop {
+    background: #172a23a3;
+}
+
+.dating-toolbar,
+.dating-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+}
+
+.dating-toolbar {
+    justify-content: space-between;
+}
+
+.dating-panel :is(h2, h3, h4, p),
+.dating-dialog :is(h2, p) {
+    margin: 0;
+}
+
+.dating-body,
+.dating-invite-body,
+.dating-card,
+.dating-form {
+    display: grid;
+    gap: 8px;
+}
+
+.dating-body,
+.dating-invite-body {
+    margin-block: 12px;
+}
+
+.dating-card,
+.dating-form fieldset {
+    margin: 0;
+    padding: 12px;
+    border: 1px solid var(--dating-edge);
+    border-radius: 12px;
+    background: #fff;
+}
+
+.dating-panel button,
+.dating-dialog button,
+.dating-invite-button,
+.dating-tab {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    min-height: 48px;
+    padding: 6px 12px;
+    border: 1px solid #9cad9f;
+    border-radius: 8px;
+    color: #20352d;
+    background: #fff;
+    font: inherit;
+    cursor: pointer;
+}
+
+.dating-panel button:focus-visible,
+.dating-dialog button:focus-visible,
+.dating-invite-button:focus-visible,
+.dating-tab:focus-visible {
+    outline: 3px solid #24674d;
+    outline-offset: 2px;
+}
+
+.dating-panel .dating-invite-button,
+.dating-invite-button {
+    color: #fff;
+    background: #24674d;
+    border-color: #24674d;
+}
+
+.dating-qr-icon {
+    display: inline-block;
+    flex: 0 0 17px;
+    width: 17px;
+    height: 17px;
+    background:
+        linear-gradient(currentColor 0 0) 0 0 / 6px 6px,
+        linear-gradient(currentColor 0 0) 100% 0 / 6px 6px,
+        linear-gradient(currentColor 0 0) 0 100% / 6px 6px,
+        linear-gradient(currentColor 0 0) 100% 100% / 3px 3px,
+        linear-gradient(currentColor 0 0) 55% 65% / 3px 5px,
+        linear-gradient(currentColor 0 0) 100% 53% / 3px 3px;
+    background-repeat: no-repeat;
+}
+
+.dating-qr {
+    box-sizing: border-box;
+    display: block;
+    width: min(224px, 100%);
+    height: auto;
+    aspect-ratio: 1;
+    margin-inline: auto;
+    background: #fff;
+    image-rendering: pixelated;
+}
+
+.dating-portrait {
+    width: min(144px, 100%);
+    aspect-ratio: 1;
+    object-fit: cover;
+    border-radius: 8px;
+}
+
+.dating-field {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 8px;
+    min-height: 48px;
+}
+
+.dating-field :is(input:not([type="checkbox"]), select) {
+    box-sizing: border-box;
+    width: 100%;
+    min-width: 0;
+    min-height: 48px;
+    padding: 6px 10px;
+    border: 1px solid var(--dating-edge);
+    border-radius: 8px;
+    background: #fff;
+    color: inherit;
+    font: inherit;
+}
+
+.dating-status:not(:empty) {
+    margin-block: 8px;
+    color: #355a49;
+}
+
+.dating-panel[hidden],
+.dating-tab[hidden],
+.dating-invite-button[hidden] {
+    display: none;
+}
+
+body.dating-standalone {
+    background: #e8f0e9;
+}
+
+.dating-standalone .rent-app {
+    display: none;
+}
+
+.dating-standalone .dating-panel {
+    inset-block-start: max(10px, env(safe-area-inset-top));
+    inset-block-end: auto;
+    margin-inline: auto;
+    max-height: calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 24px);
+}
+
+.dating-availability,
+.dating-period,
+.dating-departure,
+.dating-point-picker {
+    display: grid;
+    gap: 8px;
+    min-width: 0;
+}
+
+.dating-period {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    padding-block: 8px;
+}
+
+.dating-period > :first-child,
+.dating-period > button {
+    grid-column: 1 / -1;
+}
+
+.dating-point-picker[hidden],
+.dating-departure button[hidden] {
+    display: none;
+}
+
+.dating-point-frame {
+    position: relative;
+    isolation: isolate;
+}
+
+.dating-point-map {
+    min-block-size: 210px;
+    height: min(38vh, 300px);
+    border-radius: 8px;
+}
+
+.dating-point-marker {
+    position: absolute;
+    z-index: 1000;
+    inset: 50% auto auto 50%;
+    font-size: 26px;
+    line-height: 1;
+    transform: translate(-50%, -100%);
+    pointer-events: none;
+}
+
+.dating-venue-map {
+    height: min(41vh, 300px);
+    min-height: 220px;
+    border-radius: 8px;
+    isolation: isolate;
+}
+
+.dating-venue-pin {
+    --favorite-own: #24674d;
+    --favorite-partner: #7b458e;
+    --own-ring: transparent;
+    --partner-ring: transparent;
+    box-sizing: border-box;
+    border: 2px solid #fff;
+    border-radius: 50%;
+    background: #245c77;
+    box-shadow: 0 0 0 3px var(--own-ring), 0 0 0 6px var(--partner-ring);
+}
+
+.dating-venue-own-favorite {
+    --own-ring: var(--favorite-own);
+}
+
+.dating-venue-partner-favorite {
+    --partner-ring: var(--favorite-partner);
+}
+
+.dating-venue-pin::before,
+.dating-venue-pin::after {
+    position: absolute;
+    top: -12px;
+    width: 10px;
+    height: 10px;
+    border: 1px solid #fff;
+    border-radius: 2px;
+}
+
+.dating-venue-own-selected::before {
+    left: -4px;
+    background: var(--favorite-own);
+    content: "";
+}
+
+.dating-venue-partner-selected::after {
+    right: -4px;
+    background: var(--favorite-partner);
+    content: "";
+}
+
+.dating-venue-legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 16px;
+    margin: 0;
+    padding-inline-start: 18px;
+    font-size: 0.875rem;
+}
+
+.dating-legend-own::marker {
+    color: #24674d;
+}
+
+.dating-legend-partner::marker {
+    color: #7b458e;
+}
+.dating-panel:has(.dating-game),
+.dating-standalone .dating-panel:has(.dating-game) {
+    position: fixed;
+    inset: 0;
+    width: auto;
+    max-width: none;
+    max-height: none;
+    margin: 0;
+    padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom);
+    display: flex;
+    flex-direction: column;
+}
+
+.dating-panel[hidden]:has(.dating-game) {
+    display: none;
+}
+
+.dating-panel:has(.dating-game) .dating-body {
+    flex: 1;
+    min-height: 0;
+}
+
+.dating-panel:has(.dating-game) .dating-toolbar,
+.dating-panel:has(.dating-game) > .dating-status {
+    padding-inline: 1rem;
+}
+
+.dating-game {
+    position: relative;
+    display: grid;
+    grid-template-rows: minmax(0, 1fr) auto;
+    height: 100%;
+    min-height: 0;
+    background: #e4ede7;
+}
+
+.dating-game-map {
+    min-height: 0;
+    grid-area: 1 / 1;
+    z-index: 0;
+}
+
+.dating-game-crosshair {
+    grid-area: 1 / 1;
+    place-self: center;
+    z-index: 1;
+    min-width: 1em;
+    color: #143427;
+    text-align: center;
+    font-size: 2rem;
+    line-height: 1;
+    text-shadow: 0 0 6px white, 0 0 4px white, 0 0 2px white;
+    pointer-events: none;
+}
+
+.dating-game-sheet {
+    position: relative;
+    grid-area: 2 / 1;
+    max-height: min(45dvh, 30rem);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 0.6rem 1rem;
+    background: var(--tg-theme-bg-color, #f8faf8);
+    color: var(--tg-theme-text-color, #183026);
+    border-radius: 1rem 1rem 0 0;
+}
+
+.dating-game-sheet h3,
+.dating-game-sheet p {
+    margin: 0.4rem 0;
+}
+
+.dating-game-sheet button,
+.dating-game-sheet input:not([type='checkbox']),
+.dating-game-sheet select {
+    min-height: 48px;
+}
+
+.dating-game-sheet button {
+    margin: 0.15rem 0.3rem 0.15rem 0;
+}
+
+.dating-game-profile,
+.dating-game-slots {
+    display: grid;
+    gap: 0.25rem;
+}
+
+.dating-game-slots {
+    max-height: 9rem;
+    overflow: auto;
+}
+
+.dating-game-slots .dating-field {
+    display: flex;
+    min-height: 48px;
+    align-items: center;
+    justify-content: space-between;
+}
+
+.dating-game-pin,
+.dating-game-symbol {
+    display: grid;
+    place-items: center;
+    border-radius: 50%;
+    border: 2px solid white;
+    background: #214e3b;
+    color: white;
+    font-size: 1.4rem;
+    font-weight: 600;
+    box-shadow: 0 2px 6px #0f2d2466;
+}
+
+.dating-game-symbol {
+    background: #f7faf6;
+    color: #142920;
+}

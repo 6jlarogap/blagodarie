@@ -1,0 +1,422 @@
+(function () {
+    'use strict';
+
+    const genderLabels = {female: 'Женщина', male: 'Мужчина'};
+    const genderSigns = {female: '♀', male: '♂'};
+    const pairSigns = {yin: '◐', yang: '◑'};
+    const endMessages = {
+        round_timeout: 'Время подтверждения вышло.',
+        followup_declined: 'Повторная встреча отменена.',
+        participant_cancelled: 'Встреча отменена.',
+        unavailable: 'Встреча больше недоступна.'
+    };
+    const overlapDuration = 3000;
+
+    function element(tag, label, className) {
+        const node = document.createElement(tag);
+        if (label) node.textContent = label;
+        if (className) node.className = className;
+        return node;
+    }
+
+    function button(label, action) {
+        const node = element('button', label);
+        node.type = 'button';
+        node.addEventListener('click', action);
+        return node;
+    }
+
+    function field(label, control) {
+        const node = element('label', '', 'dating-field');
+        node.append(element('span', label), control);
+        return node;
+    }
+
+    function timeLabel(value) {
+        return new Date(value).toLocaleString('ru-RU', {day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'});
+    }
+
+    function mount({body, status, api, getMapCenter, subscribe, invitationToken, invite}) {
+        const mapNode = element('div', '', 'dating-game-map');
+        const content = element('section', '', 'dating-game-sheet');
+        const marker = element('div', '', 'dating-game-crosshair');
+        marker.setAttribute('aria-hidden', 'true');
+        const wrapper = element('div', '', 'dating-game');
+        wrapper.append(mapNode, marker, content);
+        body.replaceChildren(wrapper);
+
+        let state, map, layers, resizeObserver, unsubscribe, fallback, clock, active = true;
+        let queue = Promise.resolve();
+        let mutationCount = 0;
+        let requestVersion = 0;
+        let countdownEnd = 0;
+        let point;
+        let dragPair;
+        let selectedPerson;
+        let mode;
+        let modeKey;
+        let profileForm;
+        let roundLabel;
+        let pointFeedback;
+        let clockLabel;
+        let lastRender;
+        let lastMarkers;
+        let lastStage;
+        let selectedSlots;
+        let acceptedInvite = false;
+        const previewInvite = invitationToken && api('invite/' + encodeURIComponent(invitationToken) + '/').then(() => true, () => {
+            if (active) status.textContent = 'Приглашение недоступно. Вы можете войти в игру.';
+            return false;
+        });
+
+        const validPoint = value => value && Number.isFinite(value.latitude) && Number.isFinite(value.longitude);
+        const coords = value => [value.latitude, value.longitude];
+        const centerPoint = () => {
+            const center = map.getCenter().wrap();
+            return {latitude: center.lat, longitude: center.lng};
+        };
+
+        function initMap() {
+            if (!window.L) {
+                mapNode.textContent = 'Карта недоступна. Откройте игру ещё раз.';
+                return;
+            }
+            const center = getMapCenter?.();
+            map = window.L.map(mapNode, {zoomControl: false});
+            map.setView(center || [20, 0], center ? 14 : 2);
+            window.L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+                maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
+            }).addTo(map);
+            window.L.control.zoom({position: 'topright'}).addTo(map);
+            layers = window.L.layerGroup().addTo(map);
+            map.on('dragstart', startMovement);
+            const arrows = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'];
+            mapNode.addEventListener('keydown', event => {
+                if (event.target === mapNode && arrows.includes(event.key) && !event.altKey && !event.ctrlKey && !event.metaKey) {
+                    startMovement();
+                }
+            }, true);
+            map.on('moveend', () => {
+                if (dragPair && !map.dragging.moving()) finishMovement();
+            });
+            if (window.ResizeObserver) {
+                resizeObserver = new window.ResizeObserver(() => {
+                    if (!dragPair) map.invalidateSize();
+                });
+                resizeObserver.observe(mapNode);
+            }
+            window.requestAnimationFrame(() => { if (active) map.invalidateSize(); });
+        }
+
+        function startMovement() {
+            const pair = state?.pair;
+            if (dragPair || !pair || !['place', 'time'].includes(pair.stage)) return;
+            dragPair = pair.id;
+            countdownEnd = 0;
+            updateClock();
+            pairAction('movement_started', {}, pair.id);
+        }
+
+        function finishMovement() {
+            if (!dragPair) return;
+            const pairId = dragPair;
+            dragPair = undefined;
+            pairAction('position', centerPoint(), pairId);
+        }
+
+        function locate() {
+            if (!map || !navigator.geolocation) {
+                status.textContent = 'Геолокация недоступна. Найдите район на карте.';
+                return;
+            }
+            navigator.geolocation.getCurrentPosition(({coords: location}) => {
+                if (active && !dragPair) map.setView([location.latitude, location.longitude], 16, {animate: false});
+            }, () => {
+                if (active) status.textContent = 'Не удалось определить район. Найдите его на карте.';
+            });
+        }
+
+        function applyState(next) {
+            if (!active) return;
+            state = next;
+            render();
+        }
+
+        async function refresh() {
+            if (!active || mutationCount) return;
+            const version = ++requestVersion;
+            try {
+                const next = await api('lobby/');
+                if (version === requestVersion) applyState(next);
+            } catch (error) {
+                if (active && version === requestVersion && !state) {
+                    status.textContent = error?.message || 'Не удалось открыть игру.';
+                    content.replaceChildren(button('Повторить', refresh));
+                }
+            }
+        }
+
+        function action(actionName, data) {
+            mutationCount += 1;
+            requestVersion += 1;
+            queue = queue.then(async () => {
+                if (!active) return;
+                try {
+                    if (actionName === 'join' && !acceptedInvite && await previewInvite) {
+                        if (!active) return;
+                        await api('invite/' + encodeURIComponent(invitationToken) + '/', 'POST');
+                        acceptedInvite = true;
+                    }
+                    if (!active) return;
+                    applyState(await api('lobby/', 'POST', {action: actionName, ...data}));
+                    status.textContent = '';
+                } catch (error) {
+                    status.textContent = error?.message || 'Действие не выполнено. Попробуйте ещё раз.';
+                }
+            }).finally(() => {
+                mutationCount -= 1;
+                if (!mutationCount) refresh();
+            });
+        }
+
+        function pairAction(name, data = {}, pairId = state.pair.id) {
+            action(name, {pair_id: pairId, ...data});
+        }
+
+        function lobbyAction(name, data = {}) {
+            action(name, {round_closes_at: state.round_closes_at, ...data});
+        }
+
+        function renderProfile() {
+            if (profileForm) return;
+            const profile = state.profile || {};
+            const age = element('input');
+            age.type = 'number';
+            age.min = '18';
+            age.max = '120';
+            age.required = true;
+            age.value = profile.age || '';
+            const gender = element('select');
+            gender.required = true;
+            gender.append(new Option('Выберите', ''));
+            Object.entries(genderLabels).forEach(([value, name]) => gender.append(new Option(name, value)));
+            gender.value = Object.hasOwn(genderLabels, profile.gender) ? profile.gender : '';
+            const adult = element('input');
+            adult.type = 'checkbox';
+            adult.required = true;
+            adult.checked = Boolean(profile.age >= 18);
+            profileForm = element('form', '', 'dating-game-profile');
+            pointFeedback = element('p', validPoint(point) ? 'Игровая точка сохранена.' : 'Поставьте примерную точку для игры.');
+            pointFeedback.setAttribute('role', 'status');
+            const savePoint = button('Сохранить точку в центре', () => {
+                if (!map) return;
+                point = centerPoint();
+                pointFeedback.textContent = 'Игровая точка сохранена.';
+                drawMarkers();
+            });
+            const cancelPoint = button('Отменить выбор точки', () => {
+                point = state.game_point;
+                pointFeedback.textContent = validPoint(point) ? 'Восстановлена сохранённая точка.' : 'Поставьте примерную точку для игры.';
+                if (map && validPoint(point)) map.setView(coords(point), 16, {animate: false});
+                drawMarkers();
+            });
+            const join = button('Войти в раунд', () => {});
+            join.type = 'submit';
+            roundLabel = element('p');
+            profileForm.append(element('h3', 'Войти в игру'), roundLabel, field('Возраст', age), field('Пол', gender),
+                field('Мне есть 18 лет', adult), pointFeedback, savePoint, cancelPoint, join);
+            profileForm.addEventListener('submit', event => {
+                event.preventDefault();
+                if (mutationCount) return;
+                if (!validPoint(point)) {
+                    pointFeedback.textContent = 'Сначала сохраните примерную точку на карте.';
+                    return;
+                }
+                lobbyAction('join', {...point, age: Number(age.value), gender: gender.value, adult_confirmed: adult.checked});
+            });
+            content.append(profileForm);
+        }
+
+        function drawMarkers() {
+            if (!layers) return;
+            const pair = state.pair;
+            const snapshot = JSON.stringify([mode, point, state.participants, pair?.stage, pair?.other_position, pair?.overlap_place, pair?.place]);
+            if (snapshot === lastMarkers) return;
+            lastMarkers = snapshot;
+            layers.clearLayers();
+            if (mode === 'profile' && validPoint(point)) {
+                window.L.circleMarker(coords(point), {radius: 8, color: '#236649', fillOpacity: 0.8}).addTo(layers);
+            }
+            if (mode === 'lobby') {
+                for (const person of state.participants || []) {
+                    if (!validPoint(person)) continue;
+                    const mark = genderLabels[person.gender] || 'Участник';
+                    const label = [mark, person.age].filter(Boolean).join(', ');
+                    const icon = window.L.divIcon({className: 'dating-game-pin', html: element('span', genderSigns[person.gender] || '◇'), iconSize: [48, 48]});
+                    window.L.marker(coords(person), {icon, title: label, alt: label}).addTo(layers).on('click', () => {
+                        selectedPerson = person.person_id;
+                        lastRender = undefined;
+                        render();
+                    });
+                }
+            }
+            if (mode !== 'pair' || !pair) return;
+            const otherSymbol = pairSigns[pair.other_symbol] || pairSigns[pair.my_symbol === 'yin' ? 'yang' : 'yin'];
+            if (pair.stage === 'place' && validPoint(pair.overlap_place)) {
+                window.L.circle(coords(pair.overlap_place), {radius: 30, color: '#236649', fillOpacity: 0.12, interactive: false}).addTo(layers);
+            }
+            const pins = pair.place ? [[pair.place, '☯']] : [[pair.other_position, otherSymbol]];
+            for (const [location, sign] of pins) {
+                if (!validPoint(location)) continue;
+                const icon = window.L.divIcon({className: 'dating-game-symbol', html: element('span', sign), iconSize: [34, 34]});
+                window.L.marker(coords(location), {icon, interactive: false}).addTo(layers);
+            }
+        }
+
+        function safetyButtons(section, send) {
+            section.append(button('Заблокировать', () => {
+                if (window.confirm('Заблокировать участника?')) send('block');
+            }));
+        }
+
+        function renderLobby() {
+            content.append(element('h3', 'Лобби'), element('p', 'До ' + timeLabel(state.round_closes_at)));
+            const participants = state.participants || [];
+            if (!participants.length) content.append(element('p', 'Пока нет других участников.'));
+            else content.append(element('p', 'Откройте карточку участника на карте.'));
+            const person = participants.find(candidate => candidate.person_id === selectedPerson);
+            if (person) {
+                const card = element('section', '', 'dating-card');
+                card.append(element('h4', [person.pseudonym, genderLabels[person.gender], person.age].filter(Boolean).join(', ')),
+                    button(person.liked ? 'Убрать симпатию' : 'Симпатия', () => lobbyAction(person.liked ? 'unlike' : 'like', {person_id: person.person_id})));
+                safetyButtons(card, name => lobbyAction(name, {person_id: person.person_id}));
+                content.append(card);
+            }
+            content.append(button('Выйти из лобби', () => lobbyAction('leave')));
+        }
+
+        function renderTime(pair) {
+            const slots = element('fieldset', '', 'dating-game-slots');
+            slots.append(element('legend', 'Выберите время встречи'));
+            selectedSlots ||= new Set(pair.my_slots || []);
+            for (const slot of pair.available_slots || []) {
+                const check = element('input');
+                check.type = 'checkbox';
+                check.checked = selectedSlots.has(slot);
+                check.addEventListener('change', () => {
+                    if (check.checked) selectedSlots.add(slot);
+                    else selectedSlots.delete(slot);
+                });
+                const partnerSelected = (pair.other_slots || []).includes(slot);
+                slots.append(field(timeLabel(slot) + (partnerSelected ? ' · выбрано партнёром' : ''), check));
+            }
+            content.append(slots, button('Сохранить время', () => pairAction('select_slots', {slots: [...selectedSlots]})));
+            if (pair.earliest_slot && pair.my_confirmed) content.append(element('p', 'Вы подтвердили. Ждём партнёра.'));
+            else if (pair.earliest_slot) {
+                const time = new Date(pair.earliest_slot).toLocaleTimeString('ru-RU', {hour: '2-digit', minute: '2-digit'});
+                content.append(button('Пойти в ' + time, () => pairAction('confirm', {place: pair.place, slot: pair.earliest_slot})));
+            } else content.append(element('p', 'Пока нет общего времени.'));
+        }
+
+        function renderPair() {
+            const pair = state.pair;
+            content.append(element('h3', 'Ваша встреча'));
+            if (pair.deadline_at && ['place', 'time'].includes(pair.stage)) {
+                content.append(element('p', 'Подтвердите встречу до ' + timeLabel(pair.deadline_at)));
+            }
+            if (pair.stage === 'place') {
+                content.append(element('p', 'Сдвиньте карту вручную. Совместите знаки в пределах 30 м и остановитесь на 3 секунды.'));
+                clockLabel = element('p');
+                clockLabel.setAttribute('role', 'status');
+                content.append(clockLabel);
+                updateClock();
+            }
+            if (pair.stage === 'time') {
+                content.append(element('p', '☯ Место выбрано. Сдвиньте карту вручную, чтобы предложить новое место.'));
+                renderTime(pair);
+            }
+            if (pair.earliest_slot && ['confirmed', 'followup'].includes(pair.stage)) {
+                content.append(element('p', 'Встреча подтверждена · ' + timeLabel(pair.earliest_slot)));
+            }
+            if (pair.stage === 'followup') {
+                content.append(element('p', 'Пока вы ждёте, играть с другими нельзя.'));
+                if (pair.my_showed_interest) content.append(element('p', 'Ваш ответ сохранён.'));
+                else content.append(button('Хочу ещё встретиться', () => pairAction('answer', {yes: true})));
+                content.append(button('Нет, в лобби', () => pairAction('answer', {yes: false})));
+            } else {
+                content.append(button('Выйти из встречи', () => {
+                    if (window.confirm('Выйти из встречи?')) pairAction('cancel');
+                }));
+            }
+            safetyButtons(content, name => pairAction(name));
+        }
+
+        function updateClock() {
+            if (!clockLabel) return;
+            const seconds = countdownEnd ? Math.max(0, Math.ceil((countdownEnd - Date.now()) / 1000)) : 0;
+            const label = seconds ? `Осталось ${seconds} с` : '';
+            if (clockLabel.textContent !== label) clockLabel.textContent = label;
+        }
+
+        function render() {
+            const pair = state.pair;
+            mode = pair && pair.stage !== 'closed' ? 'pair' : state.joined ? 'lobby' : 'profile';
+            if (pair?.stage !== lastStage) {
+                lastStage = pair?.stage;
+                selectedSlots = undefined;
+            }
+            const nextModeKey = pair && mode === 'pair' ? `pair:${pair.id}` : mode;
+            if (nextModeKey !== modeKey) {
+                modeKey = nextModeKey;
+                profileForm = undefined;
+                selectedSlots = undefined;
+                point = state.game_point;
+                const location = pair?.place || pair?.my_position || point;
+                if (map && validPoint(location)) map.setView(coords(location), 16, {animate: false});
+            }
+            marker.textContent = mode === 'profile' ? '⌖' : mode === 'pair' && ['place', 'time'].includes(pair.stage) ? pairSigns[pair.my_symbol] : '';
+            countdownEnd = !dragPair && pair?.overlap_started_at && pair.stage === 'place'
+                ? new Date(pair.overlap_started_at).getTime() + overlapDuration : 0;
+            drawMarkers();
+            const renderKey = JSON.stringify([mode, mode === 'profile' ? modeKey : state, selectedPerson]);
+            if (renderKey === lastRender) {
+                if (mode === 'profile') roundLabel.textContent = 'Следующий раунд в ' + timeLabel(state.round_closes_at);
+                return;
+            }
+            lastRender = renderKey;
+            clockLabel = undefined;
+            content.replaceChildren();
+            content.append(button('Мой район', locate));
+            if (invite) content.append(button('Пригласить', invite));
+            if (mode === 'profile') {
+                if (pair?.stage === 'closed') content.append(element('p', endMessages[pair.close_reason] || 'Встреча завершена.'));
+                renderProfile();
+                roundLabel.textContent = 'Следующий раунд в ' + timeLabel(state.round_closes_at);
+            } else if (mode === 'lobby') renderLobby();
+            else renderPair();
+        }
+
+        initMap();
+        content.append(element('p', 'Открываем игру…'));
+        refresh();
+        unsubscribe = subscribe?.(refresh);
+        fallback = window.setInterval(refresh, 5000);
+        clock = window.setInterval(() => {
+            updateClock();
+            if (countdownEnd && Date.now() >= countdownEnd && !mutationCount) {
+                countdownEnd = 0;
+                refresh();
+            }
+        }, 200);
+        return () => {
+            active = false;
+            unsubscribe?.();
+            resizeObserver?.disconnect();
+            window.clearInterval(fallback);
+            window.clearInterval(clock);
+            map?.remove();
+        };
+    }
+
+    window.datingGame = {mount};
+}());

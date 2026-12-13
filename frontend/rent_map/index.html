@@ -4,12 +4,13 @@
   <meta charset="utf-8">
   <meta name="miniapp-release" content="__ASSET_VERSION__">
   <script>/*__MINIAPP_CACHE_CHECK__*/</script>
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Doverabot - прокат снаряжения</title>
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
         integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY="
         crossorigin="">
   <link rel="stylesheet" href="./style.css?v=__ASSET_VERSION__">
+  <link rel="stylesheet" href="./dating.css?v=__ASSET_VERSION__">
 </head>
 <body>
   <script>
@@ -136,6 +137,7 @@
           </svg>
         </button>
               <button class="button secondary" id="groupEvening" type="button" hidden aria-pressed="false"><span>Куда пойти</span></button>
+              <button class="button secondary dating-tab" id="groupDating" type="button" hidden aria-pressed="false"><span>Знакомства</span></button>
               <a class="button secondary" id="groupGraphLink" href="#" hidden aria-current="false"><span>Сфера доверия</span></a>
               <button class="button primary" id="eveningEdit" type="button" hidden><span>Выбрать место</span></button>
               <button class="button secondary" id="groupProfileRetry" type="button" hidden><span>Повторить загрузку личной точки</span></button>
@@ -210,6 +212,8 @@
   <script defer src="../common/js/local_settings.js"></script>
   <script defer src="../common/js/funcs.js?v=__ASSET_VERSION__"></script>
   <script defer src="./map-point-picker.js?v=__ASSET_VERSION__"></script>
+  <script defer src="./dating.js?v=__ASSET_VERSION__"></script>
+  <script defer src="./dating-game.js?v=__ASSET_VERSION__"></script>
   <script defer src="./code.js?v=__ASSET_VERSION__"></script>
 </body>
 </html>

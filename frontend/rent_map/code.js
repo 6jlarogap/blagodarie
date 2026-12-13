@@ -834,6 +834,51 @@
     return window.api_request(apiUrl(path), options);
   }
 
+  async function datingRequest(path, options) {
+    var result = await serviceAuthRequest(path, options);
+    if (!result.ok) {
+      var error = new Error(result.data && (result.data.message || result.data.detail || result.data.error) ||
+        'Не удалось выполнить действие. Попробуйте ещё раз.');
+      error.status = result.status;
+      throw error;
+    }
+    return result.data;
+  }
+
+  function subscribeDating(refresh, authPromise) {
+    var url = apiUrl('/api/group/map/live/');
+    if (url.protocol !== 'https:' || !window.WebSocket) return;
+    url.protocol = 'wss:';
+    var socket, retry, stopped, token;
+
+    function connect() {
+      if (stopped || !token) return;
+      socket = new window.WebSocket(url.href);
+      socket.onopen = function () {
+        socket.send(JSON.stringify({type: 'dating', token: token}));
+      };
+      socket.onmessage = function (event) {
+        var message;
+        try { message = JSON.parse(event.data); } catch { return; }
+        if (message.type === 'refresh' || message.type === 'subscribed') refresh();
+      };
+      socket.onclose = function () {
+        if (!stopped) retry = window.setTimeout(connect, 5000);
+      };
+    }
+
+    Promise.resolve(authPromise || state.auth).then(function (auth) {
+      token = auth && auth.auth_token;
+      connect();
+    }).catch(function () {});
+
+    return function () {
+      stopped = true;
+      window.clearTimeout(retry);
+      if (socket) socket.close();
+    };
+  }
+
   function serviceBoundsParams() {
     if (!state.map) return {};
     var bounds = state.map.getBounds();
@@ -1154,7 +1199,7 @@
       el.profilePointMenu.hidden = false;
       el.profilePointButton.setAttribute('aria-expanded', 'true');
       (state.groupChatId && el.profilePointEdit.hidden ?
-        (el.groupProfileRetry.hidden ? el.groupGraphLink : el.groupProfileRetry) : el.profilePointEdit).focus();
+        (el.groupProfileRetry.hidden ? el.profilePointButton : el.groupProfileRetry) : el.profilePointEdit).focus();
     });
     el.profilePointShow.addEventListener('click', function () {
       var coords = serviceCoordinates(state.serviceOwnPoint);
@@ -2382,6 +2427,37 @@
     el.groupSphereCurrent.setAttribute('aria-current', 'true');
     el.groupPeople.hidden = true;
     el.groupEvening.hidden = true;
+    var arrowsWasHidden = false;
+    var previousMapTab = null;
+    var dating = window.datingMap.attach({
+      request: datingRequest,
+      subscribe: subscribeDating,
+      getMapCenter: function () { return state.map.getCenter(); },
+      onClose: function () {
+        el.groupDating.setAttribute('aria-pressed', 'false');
+        el.map.classList.toggle('group-trust-arrows-hidden', arrowsWasHidden);
+        trustArrows.hidden = false;
+        if (previousMapTab) previousMapTab.setAttribute('aria-pressed', 'true');
+      }
+    });
+    var profileInvite = dating.inviteButton();
+    profileInvite.id = 'profileDatingInvite';
+    profileInvite.hidden = true;
+    el.profilePointMenu.appendChild(profileInvite);
+    el.groupDating.addEventListener('click', function () {
+      if (el.groupDating.getAttribute('aria-pressed') === 'true') return;
+      previousMapTab = [el.groupPeople, el.groupEvening].find(function (tab) {
+        return tab.getAttribute('aria-pressed') === 'true';
+      });
+      if (previousMapTab) previousMapTab.setAttribute('aria-pressed', 'false');
+      arrowsWasHidden = el.map.classList.contains('group-trust-arrows-hidden');
+      el.map.classList.add('group-trust-arrows-hidden');
+      trustArrows.hidden = true;
+      el.groupDating.setAttribute('aria-pressed', 'true');
+      dating.open();
+    });
+    el.groupPeople.addEventListener('click', dating.close);
+    el.groupEvening.addEventListener('click', dating.close);
     setText(el.profilePointEdit.firstElementChild || el.profilePointEdit, 'Я здесь');
     var meetupAdd = document.createElement('button');
     meetupAdd.type = 'button';
@@ -3416,7 +3492,7 @@
     }
     el.groupProfileRetry.addEventListener('click', async function () {
       if (await loadProfile()) {
-        el.groupGraphLink.hidden = false;
+        el.groupGraphLink.hidden = true;
         el.groupPeople.hidden = false;
         if (state.serviceOwnPoint) await loadGroupPoints(true);
         else openProfilePointPicker();
@@ -3430,6 +3506,8 @@
     var auth = null;
     try {
       auth = await authPromise;
+      el.groupDating.hidden = !auth || !auth.auth_token;
+      profileInvite.hidden = !auth || !auth.auth_token;
     } catch (error) {
       authFailed = true;
     } finally {
@@ -3607,7 +3685,7 @@
       return;
     }
     if (profileLoaded) {
-      el.groupGraphLink.hidden = false;
+      el.groupGraphLink.hidden = true;
       el.groupPeople.hidden = false;
       if (state.serviceOwnPoint) {
         await loadGroupPoints(true);
@@ -3751,6 +3829,24 @@
   }
 
   async function init() {
+    var datingParam = new URLSearchParams(window.location.search).get('dating');
+    if (datingParam === '1' || datingParam === 'invite' || /^dating_[\w-]+$/.test(datingParam || '')) {
+      var authPromise = window.check_auth(false);
+      var standaloneDating = window.datingMap.attach({
+        startParam: datingParam,
+        standalone: true,
+        subscribe: function (refresh) { return subscribeDating(refresh, authPromise); },
+        request: async function (path, options) {
+          state.auth = await authPromise;
+          if (!state.auth || !state.auth.auth_token) throw new Error('Откройте знакомства из Telegram.');
+          return datingRequest(path, options);
+        }
+      });
+      if (datingParam === 'invite') standaloneDating.openInviteOnly();
+      else standaloneDating.open();
+      return;
+    }
+
     el.filterForm = $('filterForm');
     el.map = $('map');
     el.mapStatus = $('mapStatus');
@@ -3776,6 +3872,7 @@
     el.groupGraphLink = $('groupGraphLink');
     el.groupLoadProgress = $('groupLoadProgress');
     el.groupEvening = $('groupEvening');
+    el.groupDating = $('groupDating');
     el.eveningEdit = $('eveningEdit');
     el.groupPeople = $('groupPeople');
     el.groupSphere = $('groupSphere');

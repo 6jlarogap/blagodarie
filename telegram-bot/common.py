@@ -439,6 +439,17 @@ class Misc(object):
     Различные функции, сообщения, константы
     """
 
+    @staticmethod
+    def meetgame_launch_button(payload):
+        dating = '1' if payload == 'dating_open' else payload
+        return Misc.make_launch_button(
+            text='Пригласить в игру · QR' if payload == 'invite' else 'Открыть Знакомства',
+            redirect_path=f'{settings.MAP_HOST}/offer/?participant_map=1&dating={dating}',
+            use_mini_app=True,
+            keep_user_data='on',
+        )
+
+
     # Кнопка отмена. Нажал -> стандартный ответ: Вы отказались от ввода данных
     # Но возможны отличия:
     CANCEL_BTN_REPLIES = dict(
@@ -1454,6 +1465,8 @@ class Misc(object):
             )
             login_url_buttons.append(inline_btn_map)
         buttons.append(login_url_buttons)
+        if is_own_account and use_mini_app:
+            buttons.append([Misc.meetgame_launch_button('invite')])
 
         callback_data_template = cls.CALLBACK_DATA_UUID_TEMPLATE
         if profile['is_active'] or profile['owner']:
