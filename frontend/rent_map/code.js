@@ -2586,14 +2586,12 @@
       return /^-?[1-9]\d*$/.test(id || '');
     }
     function offerGroupChat() {
-      var source = chatId || (!personalEntry && state.groupChatInstance ? launchGroupId : '');
-      if (!validEveningChat(source)) return '';
       var params = groupMapParams();
-      if (params.scope !== 'custom') return ['source', 'all', 'mine'].includes(params.scope) ? source : '';
+      if (!personalEntry || params.scope !== 'custom') return '';
       var sources = params.sources.split(',');
-      var listed = params.group_ids.split(',').includes(source);
-      var selected = sources.includes('mine') ? !listed : listed;
-      return (sources.includes('all') ? !selected : selected) ? source : '';
+      var groups = params.group_ids.split(',');
+      if (sources.includes('all') || sources.includes('mine') || groups.length !== 1) return '';
+      return validEveningChat(groups[0]) ? groups[0] : '';
     }
 
     function chooseEveningChat() {
@@ -3119,8 +3117,11 @@
         (icon.options || icon).iconAnchor = [24 - authorOffset[0], 24 - authorOffset[1]];
         eveningMarkers.push(window.L.marker(coords, { title: crowded ? groups[key].length + ' предложений' : offer.title || 'Предложение', icon: icon }).addTo(state.map).bindPopup(popup));
         if (crowded) return;
+        var markerPeople = people.filter(function (person) {
+          return author.user_id == null || String(person.user_id) !== String(author.user_id);
+        });
         var visible = 0;
-        people.slice(0, 3).forEach(function (person, index) {
+        markerPeople.slice(0, 3).forEach(function (person, index) {
           var offset = place(coords, [(index - 1) * 48, -48]);
           if (!offset) return;
           var personIcon = participantMarkerIcon({ first_name: person.name, photo: person.photo_url }, 'evening-touch', false);
@@ -3129,9 +3130,9 @@
           eveningMarkers.push(window.L.marker(coords, { title: person.name || 'Участник', icon: personIcon }).addTo(state.map).bindPopup(popup));
           visible++;
         });
-        if (people.length > visible) {
+        if (markerPeople.length > visible) {
           var countOffset = place(coords, [48, 0]) || [96, 48];
-          var countIcon = window.L.divIcon({ className: 'service-participant-point evening-count evening-touch', html: '+' + (people.length - visible), iconSize: [48, 48], iconAnchor: [24 - countOffset[0], 24 - countOffset[1]] });
+          var countIcon = window.L.divIcon({ className: 'service-participant-point evening-count evening-touch', html: '+' + (markerPeople.length - visible), iconSize: [48, 48], iconAnchor: [24 - countOffset[0], 24 - countOffset[1]] });
           var countMarker = window.L.marker(coords, { title: 'Все участники', icon: countIcon }).addTo(state.map).bindPopup(popup);
           if (countMarker.on) countMarker.on('click', function () { openOfferSphere(offer); });
           eveningMarkers.push(countMarker);
