@@ -76,8 +76,7 @@
 
 .dating-panel button,
 .dating-dialog button,
-.dating-invite-button,
-.dating-tab {
+.dating-invite-button {
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -310,6 +309,27 @@ body.dating-standalone {
     flex-direction: column;
 }
 
+.group-map-mode .dating-panel:has(.dating-game) {
+    border: 0;
+    border-radius: 0;
+    padding: max(env(safe-area-inset-top, 0px), (var(--tg-safe-area-inset-top, 0px) + var(--tg-content-safe-area-inset-top, 0px)))
+        0 max(env(safe-area-inset-bottom, 0px), (var(--tg-safe-area-inset-bottom, 0px) + var(--tg-content-safe-area-inset-bottom, 0px)));
+}
+.group-map-mode .dating-panel:has(.dating-game) .dating-body { margin-block: 0; }
+.group-map-mode .dating-game-sheet { background: var(--tg-theme-bg-color, #fff); border-radius: 0; }
+.group-map-mode .dating-game .leaflet-top.leaflet-right {
+    right: max(env(safe-area-inset-right, 0px), (var(--tg-safe-area-inset-right, 0px) + var(--tg-content-safe-area-inset-right, 0px)));
+}
+.group-map-mode:has(.dating-panel:not([hidden])) .profile-point-control { z-index: auto; }
+.group-map-mode:has(.dating-panel:not([hidden])) .profile-point-menu {
+    z-index: 1201;
+    max-width: calc(100vw - 80px - max(env(safe-area-inset-left, 0px), (var(--tg-safe-area-inset-left, 0px) + var(--tg-content-safe-area-inset-left, 0px)))
+        - max(env(safe-area-inset-right, 0px), (var(--tg-safe-area-inset-right, 0px) + var(--tg-content-safe-area-inset-right, 0px))));
+}
+.group-map-mode .dating-panel .dating-toolbar,
+.group-map-mode:has(.dating-panel:not([hidden])) .profile-point-menu > :not(:is(#groupPeople, #groupEvening, #groupDating)) {
+    display: none;
+}
 .dating-panel[hidden]:has(.dating-game) {
     display: none;
 }

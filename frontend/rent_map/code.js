@@ -835,6 +835,7 @@
   }
 
   async function datingRequest(path, options) {
+    if (!state.auth || !state.auth.auth_token) throw new Error('Откройте знакомства из Telegram.');
     var result = await serviceAuthRequest(path, options);
     if (!result.ok) {
       var error = new Error(result.data && (result.data.message || result.data.detail || result.data.error) ||
@@ -2383,7 +2384,7 @@
     connectAll();
   }
 
-  async function initGroupMode(chatId, groupCard = false) {
+  async function initGroupMode(chatId, groupCard = false, datingStartParam) {
     var personalEntry = !groupCard && !chatId;
     var entryParams = new URLSearchParams(window.location.search);
     var sharedEveningEvent = entryParams.get('evening_event');
@@ -2404,7 +2405,7 @@
     el.groupLoadProgress.hidden = false;
     el.groupLoadProgress.textContent = 'Авторизация в Telegram…';
     var authTimer, authTimedOut = false;
-    var authPromise = Promise.race([window.check_auth(false, true), new Promise(function (_, reject) { authTimer = window.setTimeout(function () { authTimedOut = true; reject(new Error('timeout')); }, 30000); })]);
+    var authPromise = Promise.race([window.check_auth(false, !datingStartParam), new Promise(function (_, reject) { authTimer = window.setTimeout(function () { authTimedOut = true; reject(new Error('timeout')); }, 30000); })]);
     el.mapMenuButton.hidden = true;
     el.profilePointControl.hidden = false;
     el.profilePointMenu.hidden = false;
@@ -2430,20 +2431,18 @@
     var arrowsWasHidden = false;
     var previousMapTab = null;
     var dating = window.datingMap.attach({
+      startParam: datingStartParam,
       request: datingRequest,
       subscribe: subscribeDating,
       getMapCenter: function () { return state.map.getCenter(); },
       onClose: function () {
         el.groupDating.setAttribute('aria-pressed', 'false');
+        el.map.inert = false;
         el.map.classList.toggle('group-trust-arrows-hidden', arrowsWasHidden);
         trustArrows.hidden = false;
         if (previousMapTab) previousMapTab.setAttribute('aria-pressed', 'true');
       }
     });
-    var profileInvite = dating.inviteButton();
-    profileInvite.id = 'profileDatingInvite';
-    profileInvite.hidden = true;
-    el.profilePointMenu.appendChild(profileInvite);
     el.groupDating.addEventListener('click', function () {
       if (el.groupDating.getAttribute('aria-pressed') === 'true') return;
       previousMapTab = [el.groupPeople, el.groupEvening].find(function (tab) {
@@ -2454,6 +2453,7 @@
       el.map.classList.add('group-trust-arrows-hidden');
       trustArrows.hidden = true;
       el.groupDating.setAttribute('aria-pressed', 'true');
+      el.map.inert = true;
       dating.open();
     });
     el.groupPeople.addEventListener('click', dating.close);
@@ -3508,7 +3508,6 @@
     try {
       auth = await authPromise;
       el.groupDating.hidden = !auth || !auth.auth_token;
-      profileInvite.hidden = !auth || !auth.auth_token;
     } catch (error) {
       authFailed = true;
     } finally {
@@ -3526,6 +3525,10 @@
     chatId = state.groupChatId = (groupCard || chatId) && auth ? auth.group_map_source || '' : '';
     var hasSource = Boolean(chatId || state.groupChatInstance);
     el.groupEvening.hidden = !auth || !auth.auth_token;
+    if (datingStartParam) {
+      el.groupDating.hidden = false;
+      el.groupDating.click();
+    }
     state.groupScope = hasSource ? 'source' : personalEntry && auth && auth.auth_token ? 'personal' : groupCard ? 'mine' : 'all';
     state.groupSourceParams = { filters: '1' };
     var sources = document.createElement('details');
@@ -3679,7 +3682,7 @@
       if (!state.profilePointMenuOpen) el.profilePointButton.click();
     }
     var profileLoaded = await profilePromise;
-    if (sharedEveningEvent && state.auth && state.auth.auth_token) {
+    if (!datingStartParam && sharedEveningEvent && state.auth && state.auth.auth_token) {
       if (profileLoaded && state.serviceOwnPoint) await loadGroupPoints(true);
       el.groupLoadProgress.hidden = true;
       await openEvening();
@@ -3692,7 +3695,7 @@
         await loadGroupPoints(true);
         return;
       }
-      openProfilePointPicker();
+      if (!datingStartParam) openProfilePointPicker();
     }
     el.groupLoadProgress.hidden = true;
   }
@@ -3831,7 +3834,7 @@
 
   async function init() {
     var datingParam = new URLSearchParams(window.location.search).get('dating');
-    if (datingParam === '1' || datingParam === 'invite' || /^dating_[\w-]+$/.test(datingParam || '')) {
+    if (datingParam === 'invite') {
       var authPromise = window.check_auth(false);
       var standaloneDating = window.datingMap.attach({
         startParam: datingParam,
@@ -3839,12 +3842,14 @@
         subscribe: function (refresh) { return subscribeDating(refresh, authPromise); },
         request: async function (path, options) {
           state.auth = await authPromise;
-          if (!state.auth || !state.auth.auth_token) throw new Error('Откройте знакомства из Telegram.');
           return datingRequest(path, options);
         }
       });
-      if (datingParam === 'invite') standaloneDating.openInviteOnly();
-      else standaloneDating.open();
+      standaloneDating.openInviteOnly(function () {
+        var gameUrl = new URL(window.location.href);
+        gameUrl.searchParams.set('dating', '1');
+        window.location.assign(gameUrl.href);
+      });
       return;
     }
 
@@ -3993,6 +3998,10 @@
       el.serviceOfferToggle.setAttribute('aria-expanded', el.serviceOfferBody.hidden ? 'false' : 'true');
     });
 
+    if (datingParam === '1' || /^dating_[\w-]+$/.test(datingParam || '')) {
+      await initGroupMode('', false, datingParam);
+      return;
+    }
     var groupChatId = new URLSearchParams(window.location.search).get('chat_id') || '';
     if (new URLSearchParams(window.location.search).get('group_card') === '1') {
       await initGroupMode('', true);

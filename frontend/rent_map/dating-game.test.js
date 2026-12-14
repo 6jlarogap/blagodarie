@@ -37,6 +37,7 @@ function fixture(initialState) {
     const mapEvents = {};
     const layer = {addTo: () => layer, on() {}, clearLayers() {}};
     const map = {
+        attributionControl: {setPrefix(prefix) { this.prefix = prefix; }},
         setView: value => { current = value; },
         on: (name, handler) => { mapEvents[name] = handler; },
         getCenter: () => ({wrap: () => ({lat: current[0], lng: current[1]})}),
@@ -45,7 +46,9 @@ function fixture(initialState) {
         remove() {}
     };
     const window = {
-        L: {map: () => map, tileLayer: () => layer, control: {zoom: () => layer},
+        L: {map: () => map,
+            tileLayer: (_, options) => { map.tileAttribution = options.attribution; return layer; },
+            control: {zoom: () => layer},
             layerGroup: () => layer, marker: () => layer, circleMarker: () => layer, divIcon: value => value,
             circle: (point, options) => { circles.push([[...point], options.radius]); return layer; }},
         requestAnimationFrame: callback => callback(),
@@ -72,6 +75,15 @@ function fixture(initialState) {
 
 const profile = {age: 30, gender: 'female'};
 const round = {round_closes_at: '2026-12-13T23:00:00Z', participants: [], profile};
+
+test('uses the group map Leaflet link and retains OpenStreetMap attribution', async () => {
+    const game = fixture(round);
+    await settle();
+    assert.equal(game.map.attributionControl.prefix,
+        '<a href="https://leafletjs.com" target="_blank" rel="noopener">Leaflet</a>');
+    assert.match(game.map.tileAttribution, /openstreetmap\.org\/copyright/);
+    game.release();
+});
 
 test('opening from a QR and centering with GPS only save a point after an explicit join', async () => {
     const game = fixture({...round, profile: {age: 30, gender: 'other'}});

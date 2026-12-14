@@ -1256,6 +1256,7 @@ h2 {
 
 .map-pane .leaflet-bottom.leaflet-left { left: calc(12px + env(safe-area-inset-left)); bottom: calc(12px + env(safe-area-inset-bottom)); }
 .map-pane .leaflet-bottom.leaflet-right { right: calc(8px + env(safe-area-inset-right)); bottom: calc(4px + env(safe-area-inset-bottom)); }
+.group-map-mode .dating-game .leaflet-control-zoom a,
 .map-pane .leaflet-control-zoom a { width: 44px; height: 44px; line-height: 42px; font-size: 24px; }
 .service-mode .service-map-area { flex: 1 1 auto; }
 .filters[hidden] { display: none; }
@@ -1388,6 +1389,7 @@ h2 {
   border-color: var(--teal);
   color: var(--teal-dark);
 }
+.group-map-mode .dating-game .leaflet-control-zoom a,
 .group-map-mode .map-pane .leaflet-control-zoom a,
 .group-map-mode #groupFit { width: 48px; height: 48px; line-height: 48px; }
 .group-map-mode #groupFit:not([hidden]) {

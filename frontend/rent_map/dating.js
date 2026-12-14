@@ -65,7 +65,6 @@
         dialogHeading.id = 'dating-invite-heading';
         dialog.setAttribute('aria-labelledby', dialogHeading.id);
         toolbar.append(element('h2', 'Знакомства'));
-        if (!standalone) toolbar.append(button('К карте', close));
         panel.append(toolbar, status, body);
         dialog.append(dialogHeading, inviteBody, inviteStatus, button('Закрыть', () => dialog.close()));
         document.body.append(panel, dialog);
@@ -94,9 +93,9 @@
                 invite: () => openInvitation()});
         }
 
-        function openInviteOnly() {
+        function openInviteOnly(openGame = open) {
             panel.hidden = false;
-            body.replaceChildren(inviteButton(openInvitation), button('К знакомствам', open));
+            body.replaceChildren(inviteButton(openInvitation), button('К знакомствам', openGame));
             openInvitation();
         }
 
@@ -151,7 +150,7 @@
             }
         }
 
-        return {open, close, openInviteOnly, inviteButton: () => inviteButton(openInvitation)};
+        return {open, close, openInviteOnly};
     }
 
     window.datingMap = {attach};

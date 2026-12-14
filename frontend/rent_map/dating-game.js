@@ -83,6 +83,7 @@
             }
             const center = getMapCenter?.();
             map = window.L.map(mapNode, {zoomControl: false});
+            map.attributionControl.setPrefix('<a href="https://leafletjs.com" target="_blank" rel="noopener">Leaflet</a>');
             map.setView(center || [20, 0], center ? 14 : 2);
             window.L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
                 maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
