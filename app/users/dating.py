@@ -8,9 +8,10 @@ from django.core.exceptions import ObjectDoesNotExist
 from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
+from django.utils.crypto import constant_time_compare
 from django.utils.dateparse import parse_datetime
 from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
-from rest_framework.permissions import IsAuthenticated
+from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -22,7 +23,7 @@ from .dating_invites import get_invite, invitation_preview, mark_invite_joined, 
 from .dating_round import MEETING_LENGTH, DatingActionError, compatible, transition
 from .dating_session import ACTIVE_STAGES, act, advance_evening, can_join, get_pair, time_options
 from .dating_settings import DEFAULT_SETTINGS, complete, distance_km, update_settings
-from .models import DatingEvening, DatingLobby, DatingProfile, MeetupEvent, MeetupPlaceMark, TelegramApiMixin
+from .models import DatingEvening, DatingLobby, DatingProfile, MeetupEvent, MeetupPlaceMark, Oauth, TelegramApiMixin
 
 
 logger = getLogger(__name__)
@@ -33,11 +34,15 @@ class DatingAPI(APIView):
 
 
 def actor_profile(request):
+    return profile_for_user(request.user)
+
+
+def profile_for_user(user):
     try:
-        profile = request.user.profile
+        profile = user.profile
     except ObjectDoesNotExist as error:
         raise PermissionDenied() from error
-    if not request.user.is_active or profile.owner_id is not None:
+    if not user.is_active or profile.owner_id is not None:
         raise PermissionDenied()
     return profile
 
@@ -76,6 +81,26 @@ class DatingSettingsAPI(DatingAPI):
         stored.settings = value
         stored.save(update_fields=['settings'])
         return Response(settings_response(value))
+
+
+class DatingBotInviteAPI(APIView):
+    authentication_classes = []
+    permission_classes = [AllowAny]
+
+    def post(self, request):
+        token = request.data.get('tg_token')
+        configured_token = settings.TELEGRAM_BOT_TOKEN
+        if not configured_token or not isinstance(token, str) or not constant_time_compare(token, configured_token):
+            raise PermissionDenied()
+        uid = request.data.get('tg_uid')
+        if type(uid) not in (int, str) or not str(uid).isascii() or not str(uid).isdecimal():
+            raise PermissionDenied()
+        identity = Oauth.objects.select_related('user__profile').filter(
+            provider=Oauth.PROVIDER_TELEGRAM, uid=str(uid),
+        ).first()
+        if identity is None:
+            raise PermissionDenied()
+        return Response(get_invite(profile_for_user(identity.user), None, current_lobby=True))
 
 
 class DatingInviteAPI(DatingAPI):

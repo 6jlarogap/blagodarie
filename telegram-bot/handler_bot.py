@@ -363,16 +363,11 @@ async def cmd_find(message: Message, state: FSMContext):
     Command(re.compile('^meet$', flags=re.I)),
 )
 async def cmd_meet(message: Message, state: FSMContext, profile=None):
-    logging.debug(f"Executing cmd_meet command - User: {message.from_user.username} (ID: {message.from_user.id}), Message: {message.text}")
-    if profile:
-        status = 200
-    else:
-        status, profile = await Misc.post_tg_user(message.from_user)
-    if status == 200:
-        data = dict(profile_from = profile, profile_to=None)
-        await process_meet_from_deeplink_and_command(message, state, data)
-    else:
-        await message.reply(Misc.MSG_ERROR_API)
+    button = Misc.meetgame_launch_button('dating_open', text='Открыть Meetgame')
+    await message.answer(
+        'Игра знакомств Meetgame',
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[button]]),
+    )
 
 
 @router.message(F.chat.type == ChatType.PRIVATE, StateFilter(None), Command("videovote"))

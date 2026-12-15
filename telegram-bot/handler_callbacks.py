@@ -877,15 +877,32 @@ async def cbq_meet_invite_pass_banking(callback: CallbackQuery, state: FSMContex
         KeyboardType.SEP,
     )), StateFilter(None))
 async def cbq_meet_invite(callback: CallbackQuery, state: FSMContext):
-    status, profile = await Misc.post_tg_user(callback.from_user)
     await callback.answer()
-    if status == 200:
-        if profile.get('has_bank'):
-            await send_qr(profile, callback.from_user)
-        else:
-            await state.set_state(FSMbankingBeforeInivite.ask)
-            await state.update_data(uuid=profile['uuid'])
-            await quest_bank_after_invite(callback.message, state)
+    if callback.message is None:
+        return
+
+    chat_id = callback.message.chat.id
+    status, profile = await Misc.post_tg_user(callback.from_user)
+    if status != 200:
+        await bot.send_message(chat_id, Misc.MSG_ERROR_API)
+        return
+
+    status, invitation = await Misc.api_request(
+        path='/api/group/evening/dating/invite/bot/',
+        method='post',
+        data=dict(tg_token=settings.TOKEN, tg_uid=callback.from_user.id),
+    )
+    if status != 200 or not isinstance(invitation, dict) or not invitation.get('url'):
+        await bot.send_message(chat_id, Misc.MSG_ERROR_API)
+        return
+
+    url = invitation['url']
+    bytes_io = await Misc.get_qrcode(profile, url)
+    await bot.send_photo(
+        chat_id=chat_id,
+        photo=BufferedInputFile(bytes_io.getvalue(), filename=bytes_io.name),
+        caption=f"Приглашение в игру знакомств! {Misc.get_html_a(url, 'Открыть Meetgame')}",
+    )
 
 
 @router.message(F.chat.type.in_((ChatType.PRIVATE,)), StateFilter(FSMbankingBeforeInivite.ask))

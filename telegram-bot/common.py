@@ -440,10 +440,10 @@ class Misc(object):
     """
 
     @staticmethod
-    def meetgame_launch_button(payload):
+    def meetgame_launch_button(payload, text=None):
         dating = '1' if payload == 'dating_open' else payload
         return Misc.make_launch_button(
-            text='Пригласить в игру · QR' if payload == 'invite' else 'Открыть Знакомства',
+            text=text or ('Пригласить в игру · QR' if payload == 'invite' else 'Открыть Знакомства'),
             redirect_path=f'{settings.MAP_HOST}/offer/?participant_map=1&dating={dating}',
             use_mini_app=True,
             keep_user_data='on',
@@ -1466,7 +1466,13 @@ class Misc(object):
             login_url_buttons.append(inline_btn_map)
         buttons.append(login_url_buttons)
         if is_own_account and use_mini_app:
-            buttons.append([Misc.meetgame_launch_button('invite')])
+            buttons.append([InlineKeyboardButton(
+                text='Пригласить в игру',
+                callback_data=Misc.CALLBACK_DATA_KEY_TEMPLATE % dict(
+                    keyboard_type=KeyboardType.MEET_INVITE,
+                    sep=KeyboardType.SEP,
+                ),
+            )])
 
         callback_data_template = cls.CALLBACK_DATA_UUID_TEMPLATE
         if profile['is_active'] or profile['owner']:

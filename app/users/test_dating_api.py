@@ -7,11 +7,35 @@ from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 
 from .dating import advance_deadlines
-from .models import DatingInvitationAcceptance, MeetupEvent, MeetupPersonMark, Profile
+from .models import DatingInvitationAcceptance, MeetupEvent, MeetupPersonMark, Oauth, Profile
 
 
 @override_settings(TELEGRAM_BOT_USERNAME='dating_test_bot', SEND_TO_TELEGRAM=False, TIME_ZONE='UTC', USE_TZ=False)
 class DatingAPITests(TestCase):
+    @override_settings(TELEGRAM_BOT_TOKEN='dating-test-token')
+    def test_bot_invite_requires_trusted_sender_and_reuses_current_lobby_invite(self):
+        uid = 123456789
+        Oauth.objects.create(user=self.first, provider=Oauth.PROVIDER_TELEGRAM, uid=str(uid))
+        bot_url = self.base + 'invite/bot/'
+        credentials = {'tg_token': 'dating-test-token', 'tg_uid': uid}
+
+        self.assertEqual(self.client.post(bot_url, {'tg_uid': uid}, format='json').status_code, 403)
+        self.assertEqual(self.client.post(
+            bot_url, {**credentials, 'tg_token': 'wrong'}, format='json',
+        ).status_code, 403)
+        self.assertEqual(self.client.post(
+            bot_url, {**credentials, 'tg_uid': uid + 1}, format='json',
+        ).status_code, 403)
+
+        self.client.force_authenticate(self.first)
+        miniapp = self.client.post(self.base + 'invite/', {'current_lobby': True}, format='json')
+        self.assertEqual(miniapp.status_code, 200)
+        self.client.force_authenticate(None)
+        bot = self.client.post(bot_url, credentials, format='json')
+        self.assertEqual(bot.status_code, 200)
+        self.assertEqual(bot.data['url'], miniapp.data['url'])
+        self.assertEqual(bot.data['start_param'], miniapp.data['start_param'])
+
     base = '/api/group/evening/dating/'
     start = datetime(2026, 12, 12, 18, tzinfo=timezone.utc)
     end = start + timedelta(hours=2)
