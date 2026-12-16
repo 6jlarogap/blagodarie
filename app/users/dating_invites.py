@@ -4,14 +4,16 @@ from io import BytesIO
 from secrets import token_urlsafe
 from urllib.parse import urlencode
 
-from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 from rest_framework.exceptions import NotFound, ValidationError
 
 from .dating_access import people_allow_each_other, visible_events
 from .dating_clock import database_time, local_date
-from .models import DatingInvitation, DatingInvitationAcceptance, DatingLobby, Profile
+from .models import (
+    DatingInvitation, DatingInvitationAcceptance, DatingInvitationView, DatingLobby, Profile,
+    TelegramApiMixin,
+)
 
 
 INVITE_PREFIX = 'dating_'
@@ -28,7 +30,7 @@ def get_invite(profile, date_value, *, current_lobby=False):
     import qrcode
     from qrcode.image.svg import SvgPathFillImage
 
-    username = settings.TELEGRAM_BOT_USERNAME
+    username = TelegramApiMixin().get_bot_username()
     if not username:
         raise ValidationError({'detail': 'The Telegram Mini App is unavailable.'})
     today = None if current_lobby else local_date()
@@ -116,7 +118,9 @@ def invitation_preview(profile, start_param, *, accept):
         raise NotFound()
     invite_date = invitation.date
     if invite_date is None:
-        return current_lobby_preview(profile, eligible, invitation, accept)
+        preview = current_lobby_preview(profile, eligible, invitation, accept)
+        DatingInvitationView.objects.get_or_create(invite=token, recipient=profile)
+        return preview
     if accept:
         lobby, _ = DatingLobby.objects.select_for_update().get_or_create(date=invite_date)
         invitation = eligible.select_for_update(of=('self',)).first()
@@ -137,6 +141,7 @@ def invitation_preview(profile, start_param, *, accept):
     ).order_by('datingevening__starts_at', 'pk').values_list('public_id', flat=True).first()
     inviter_settings = getattr(invitation.inviter, 'datingprofile', None)
     pseudonym = inviter_settings.settings.get('pseudonym') if inviter_settings else None
+    DatingInvitationView.objects.get_or_create(invite=token, recipient=profile)
     return {
         'inviter': {'pseudonym': pseudonym or 'Участник'},
         'accepted': bool(accepted and accepted.invite == token), 'date': str(invite_date),

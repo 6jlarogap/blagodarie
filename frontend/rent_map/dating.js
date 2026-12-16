@@ -45,7 +45,7 @@
         else window.open(share, '_blank', 'noopener');
     }
 
-    function attach({request, startParam, standalone = false, getMapCenter, subscribe, onClose}) {
+    function attach({request, startParam, standalone = false, getMapCenter, subscribe, saveProfilePoint, onClose}) {
         const panel = element('section', '', 'dating-panel');
         const dialog = element('dialog', '', 'dating-dialog');
         const body = element('div', '', 'dating-body');
@@ -80,16 +80,16 @@
         function close() {
             if (panel.hidden) return;
             panel.hidden = true;
-            releaseGame?.();
+            const camera = releaseGame?.();
             releaseGame = undefined;
-            onClose?.();
+            onClose?.(camera);
         }
 
         function open() {
             panel.hidden = false;
             if (releaseGame) return;
             status.textContent = '';
-            releaseGame = window.datingGame.mount({body, status, api, getMapCenter, subscribe, invitationToken,
+            releaseGame = window.datingGame.mount({body, status, api, getMapCenter, subscribe, invitationToken, saveProfilePoint,
                 invite: () => openInvitation()});
         }
 

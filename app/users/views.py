@@ -1862,6 +1862,8 @@ class ApiProfile(CreateUserMixin, UuidMixin, GenderMixin, FrontendMixin, Telegra
             profile.save()
             if old_point != (profile.latitude, profile.longitude):
                 transaction.on_commit(lambda: publish_map_changed(user.pk), robust=True)
+                from users.dating_live import notify_dating
+                transaction.on_commit(notify_dating, robust=True)
             data = profile.data_dict(request)
             data.update(profile.parents_dict(request))
             data.update(profile.data_WAK())

@@ -214,10 +214,11 @@ class GroupMapAPI(RentalVisibilityMixin, APIView):
         if points_only and request.query_params.get('filters') != '1':
             return Response({'nodes': nodes, 'links': []})
         links = CurrentState.objects.filter(
-            user_from_id__in=ids, user_to_id__in=ids, attitude=CurrentState.TRUST, is_reverse=False,
-        ).values('user_from_id', 'user_to_id', 'thanks_count')
+            user_from_id__in=ids, user_to_id__in=ids, is_reverse=False,
+            attitude__in=(CurrentState.TRUST, CurrentState.MISTRUST),
+        ).values('user_from_id', 'user_to_id', 'attitude', 'thanks_count')
         return Response({'nodes': nodes, 'links': [
-            dict(source=link['user_from_id'], target=link['user_to_id'], attitude=CurrentState.TRUST,
+            dict(source=link['user_from_id'], target=link['user_to_id'], attitude=link['attitude'],
                  thanks_count=link['thanks_count']) for link in links
         ]})
 

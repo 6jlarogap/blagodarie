@@ -834,6 +834,12 @@
     return window.api_request(apiUrl(path), options);
   }
 
+  function saveDatingProfilePoint(point) {
+    return datingRequest('/api/profile', {
+      method: 'PUT', json: Object.assign({ uuid: state.auth.user_uuid }, point)
+    });
+  }
+
   async function datingRequest(path, options) {
     if (!state.auth || !state.auth.auth_token) throw new Error('Откройте знакомства из Telegram.');
     var result = await serviceAuthRequest(path, options);
@@ -1160,7 +1166,7 @@
             el.groupLoadProgress.hidden = true;
             el.groupPointsRetry.hidden = true;
             clearMarkers();
-            state.groupData = { nodes: [], links: [] };
+            state.groupSphereData = state.groupData = { nodes: [], links: [] };
             if (el.groupFilterCounts) el.groupFilterCounts();
             $('groupFit').hidden = true;
             watchGroupPoints([]);
@@ -2014,11 +2020,11 @@
       var authRejected = response.status === 401;
       if (authRejected || (response.status === 403 && JSON.stringify(state.loadedGroupParams) === JSON.stringify(groupParams))) {
         clearMarkers();
-        state.groupData = { nodes: [], links: [] };
+        state.groupSphereData = state.groupData = { nodes: [], links: [] };
         if (el.groupFilterCounts) el.groupFilterCounts();
         $('groupFit').hidden = true;
         if (state.groupSphereReady && !state.groupSphereOffer) {
-          el.groupSphereFrame.contentWindow.postMessage({ type: 'group-graph-data', data: state.groupData }, window.location.origin);
+          el.groupSphereFrame.contentWindow.postMessage({ type: 'group-graph-data', data: state.groupSphereData }, window.location.origin);
         }
         watchGroupPoints([]);
       }
@@ -2039,10 +2045,11 @@
       if (authenticated) {
         if (el.groupOptions) el.groupOptions(response.data.groups || [], response.data.launch_group_chat_id);
         var pointIds = new Set(points.map(function (point) { return String(point.id); }));
+        state.groupSphereData = Object.assign({}, response.data, { links: response.data.links || [] });
         state.groupData = Object.assign({}, response.data, { nodes: points, links: (response.data.links || []).filter(function (link) {
           return pointIds.has(String(link.source)) && pointIds.has(String(link.target));
         }) });
-        if (state.groupSphereReady && !state.groupSphereOffer) el.groupSphereFrame.contentWindow.postMessage({ type: 'group-graph-data', data: state.groupData }, window.location.origin);
+        if (state.groupSphereReady && !state.groupSphereOffer) el.groupSphereFrame.contentWindow.postMessage({ type: 'group-graph-data', data: state.groupSphereData }, window.location.origin);
       }
       clearMarkers();
       // The complement of the largest longitude gap is the shortest arc containing all points.
@@ -2190,7 +2197,7 @@
         state.renderGroupTrustLinks = function () {
           state.groupData.links.forEach(function (link, index) {
             var from = byId.get(String(link.source)), to = byId.get(String(link.target));
-            if (link.attitude !== 't' || !from || !to || String(link.source) === String(link.target)) return;
+            if (!['t', 'mt'].includes(link.attitude) || !from || !to || String(link.source) === String(link.target)) return;
             var start = state.map.project(from), end = state.map.project(to);
             var dx = end.x - start.x, dy = end.y - start.y, distance = Math.hypot(dx, dy);
             var path = [start, end], arrowPoint = { x: start.x + dx * 0.65, y: start.y + dy * 0.65 };
@@ -2227,7 +2234,7 @@
             var arrowCoords = state.map.unproject(arrowPoint);
             var angle = Math.atan2(tangentX, -tangentY) * 180 / Math.PI;
             var icon = window.L.divIcon({
-              className: 'group-trust-arrow', html: '<span style="transform:rotate(' + angle + 'deg)">▲</span>',
+              className: link.attitude === 'mt' ? 'group-trust-arrow group-mistrust-arrow' : 'group-trust-arrow', html: '<span style="transform:rotate(' + angle + 'deg)">▲</span>',
               iconSize: [24, 24], iconAnchor: [12, 12]
             });
             var line = state.markers['link-' + index], arrow = state.markers['arrow-' + index];
@@ -2235,7 +2242,7 @@
               line.setLatLngs(coords);
               arrow.setLatLng(arrowCoords).setIcon(icon);
             } else {
-              state.markers['link-' + index] = window.L.polyline(coords, { className:'group-trust-line', color: '#176b4b', weight: 3, opacity: 0.85, interactive: false, smoothFactor: 0 }).addTo(state.map);
+              state.markers['link-' + index] = window.L.polyline(coords, { className:'group-trust-line', color: link.attitude === 'mt' ? '#a32828' : '#176b4b', dashArray: link.attitude === 'mt' ? '5 5' : undefined, weight: 3, opacity: 0.85, interactive: false, smoothFactor: 0 }).addTo(state.map);
               state.markers['arrow-' + index] = window.L.marker(arrowCoords, {
                 interactive: false, keyboard: false, zIndexOffset: 1000, icon: icon
               }).addTo(state.map);
@@ -2414,7 +2421,7 @@
     trustArrows.id = 'groupTrustArrows';
     trustArrows.type = 'button';
     trustArrows.className = 'button secondary';
-    trustArrows.textContent = 'Стрелки доверия';
+    trustArrows.textContent = 'Стрелки доверия и недоверия';
     trustArrows.setAttribute('aria-pressed', 'true');
     trustArrows.addEventListener('click', function () {
       var shown = trustArrows.getAttribute('aria-pressed') !== 'true';
@@ -2433,9 +2440,13 @@
     var dating = window.datingMap.attach({
       startParam: datingStartParam,
       request: datingRequest,
+        saveProfilePoint: saveDatingProfilePoint,
       subscribe: subscribeDating,
-      getMapCenter: function () { return state.map.getCenter(); },
-      onClose: function () {
+      getMapCenter: function () {
+          return { center: state.map.getCenter(), zoom: state.map.getZoom() };
+        },
+      onClose: function (camera) {
+          if (camera) state.map.setView(camera.center, camera.zoom, { animate: false });
         el.groupDating.setAttribute('aria-pressed', 'false');
         el.map.inert = false;
         el.map.classList.toggle('group-trust-arrows-hidden', arrowsWasHidden);
@@ -2579,7 +2590,7 @@
     meetupResult.appendChild(meetupResultClose);
     var meetupActions = document.createElement('div');
     meetupActions.id = 'meetupActions';
-    meetupActions.append(meetupGo, meetupAdd);
+    meetupActions.append(meetupAdd, meetupGo);
     document.body.appendChild(meetupActions);
     document.body.appendChild(meetupResult);
     function validEveningChat(id) {
@@ -3001,7 +3012,7 @@
           }
         }, 15000);
       } else if (state.groupSphereReady) {
-        el.groupSphereFrame.contentWindow.postMessage({ type: 'group-graph-data', data: state.groupSphereOffer || state.groupData }, window.location.origin);
+        el.groupSphereFrame.contentWindow.postMessage({ type: 'group-graph-data', data: state.groupSphereOffer || state.groupSphereData }, window.location.origin);
       }
       el.groupSphere.hidden = false;
       el.groupSphereMenuButton.focus();
@@ -3462,7 +3473,7 @@
         el.groupSphereCurrent.setAttribute('aria-current', 'true');
         el.groupSphereEvening.setAttribute('aria-current', 'false');
         setText(el.groupSphereBack, 'Кто где');
-        if (state.groupSphereReady) el.groupSphereFrame.contentWindow.postMessage({ type: 'group-graph-data', data: state.groupData }, window.location.origin);
+        if (state.groupSphereReady) el.groupSphereFrame.contentWindow.postMessage({ type: 'group-graph-data', data: state.groupSphereData }, window.location.origin);
       }
       el.groupSphereMenu.hidden = true;
       el.groupSphereMenuButton.setAttribute('aria-expanded', 'false');
@@ -3476,7 +3487,7 @@
       if (event.data.type === 'group-graph-ready') {
         state.groupSphereReady = true;
         setText(el.groupSphereStatus, '');
-        if (state.groupSphereOffer || state.groupData) el.groupSphereFrame.contentWindow.postMessage({ type: 'group-graph-data', data: state.groupSphereOffer || state.groupData }, window.location.origin);
+        if (state.groupSphereOffer || state.groupSphereData) el.groupSphereFrame.contentWindow.postMessage({ type: 'group-graph-data', data: state.groupSphereOffer || state.groupSphereData }, window.location.origin);
       } else if (event.data.type === 'group-graph-changed' && !state.groupSphereOffer) {
         loadGroupPoints(false);
       }
@@ -3839,6 +3850,7 @@
       var standaloneDating = window.datingMap.attach({
         startParam: datingParam,
         standalone: true,
+          saveProfilePoint: saveDatingProfilePoint,
         subscribe: function (refresh) { return subscribeDating(refresh, authPromise); },
         request: async function (path, options) {
           state.auth = await authPromise;

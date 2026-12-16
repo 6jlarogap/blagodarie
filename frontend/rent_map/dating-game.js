@@ -10,7 +10,7 @@
         participant_cancelled: 'Встреча отменена.',
         unavailable: 'Встреча больше недоступна.'
     };
-    const overlapDuration = 3000;
+    const overlapDuration = 5000;
 
     function element(tag, label, className) {
         const node = document.createElement(tag);
@@ -36,7 +36,7 @@
         return new Date(value).toLocaleString('ru-RU', {day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'});
     }
 
-    function mount({body, status, api, getMapCenter, subscribe, invitationToken, invite}) {
+    function mount({body, status, api, getMapCenter, subscribe, invitationToken, invite, saveProfilePoint}) {
         const mapNode = element('div', '', 'dating-game-map');
         const content = element('section', '', 'dating-game-sheet');
         const marker = element('div', '', 'dating-game-crosshair');
@@ -81,10 +81,11 @@
                 mapNode.textContent = 'Карта недоступна. Откройте игру ещё раз.';
                 return;
             }
-            const center = getMapCenter?.();
+            const camera = getMapCenter?.();
+            const center = camera?.center || camera;
             map = window.L.map(mapNode, {zoomControl: false});
             map.attributionControl.setPrefix('<a href="https://leafletjs.com" target="_blank" rel="noopener">Leaflet</a>');
-            map.setView(center || [20, 0], center ? 14 : 2);
+            map.setView(center || [20, 0], camera?.zoom ?? (center ? 14 : 2));
             window.L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
                 maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
             }).addTo(map);
@@ -111,7 +112,7 @@
 
         function startMovement() {
             const pair = state?.pair;
-            if (dragPair || !pair || !['place', 'time'].includes(pair.stage)) return;
+            if (content.hidden || dragPair || !pair || !['place', 'time'].includes(pair.stage)) return;
             dragPair = pair.id;
             countdownEnd = 0;
             updateClock();
@@ -126,20 +127,31 @@
         }
 
         function locate() {
-            if (!map || !navigator.geolocation) {
-                status.textContent = 'Геолокация недоступна. Найдите район на карте.';
-                return;
-            }
+            const showFailure = () => {
+                if (!active) return;
+                const container = marker.parentElement;
+                container.querySelector('.dating-game-location-toast')?.remove();
+                const toast = element('div', '', 'dating-game-location-toast');
+                const message = element('p', 'Не удалось определить район. Найдите его на карте.');
+                message.setAttribute('role', 'status');
+                toast.append(message, button('Закрыть', () => toast.remove()));
+                container.append(toast);
+                window.setTimeout(() => toast.remove(), 6000);
+            };
+            if (!map || !navigator.geolocation) { showFailure(); return; }
             navigator.geolocation.getCurrentPosition(({coords: location}) => {
                 if (active && !dragPair) map.setView([location.latitude, location.longitude], 16, {animate: false});
-            }, () => {
-                if (active) status.textContent = 'Не удалось определить район. Найдите его на карте.';
-            });
+            }, showFailure, {enableHighAccuracy: false, timeout: 8000, maximumAge: 60000});
         }
-
         function applyState(next) {
             if (!active) return;
+            const initial = !state;
             state = next;
+            point = state.game_point;
+            const initialPoint = point || state.pair?.place || state.pair?.my_position;
+            if (initial && !getMapCenter && map && validPoint(initialPoint)) {
+                map.setView(coords(initialPoint), 16, {animate: false});
+            }
             render();
         }
 
@@ -189,7 +201,7 @@
         }
 
         function renderProfile() {
-            if (profileForm) return;
+            if (profileForm) { content.append(profileForm); return; }
             const profile = state.profile || {};
             const age = element('input');
             age.type = 'number';
@@ -209,11 +221,26 @@
             profileForm = element('form', '', 'dating-game-profile');
             pointFeedback = element('p', validPoint(point) ? 'Игровая точка сохранена.' : 'Поставьте примерную точку для игры.');
             pointFeedback.setAttribute('role', 'status');
-            const savePoint = button('Сохранить точку в центре', () => {
+            const savePoint = button('Сохранить точку в центре', async () => {
                 if (!map) return;
-                point = centerPoint();
-                pointFeedback.textContent = 'Игровая точка сохранена.';
-                drawMarkers();
+                const next = centerPoint();
+                savePoint.disabled = true;
+                cancelPoint.disabled = true;
+                join.disabled = true;
+                try {
+                    if (saveProfilePoint) await saveProfilePoint(next);
+                    if (!active) return;
+                    state.game_point = next;
+                    point = next;
+                    pointFeedback.textContent = 'Точка сохранена.';
+                    drawMarkers();
+                } catch {
+                    pointFeedback.textContent = 'Не удалось сохранить точку. Попробуйте ещё раз.';
+                } finally {
+                    savePoint.disabled = false;
+                    cancelPoint.disabled = false;
+                    join.disabled = false;
+                }
             });
             const cancelPoint = button('Отменить выбор точки', () => {
                 point = state.game_point;
@@ -225,7 +252,7 @@
             join.type = 'submit';
             roundLabel = element('p');
             profileForm.append(element('h3', 'Войти в игру'), roundLabel, field('Возраст', age), field('Пол', gender),
-                field('Мне есть 18 лет', adult), pointFeedback, savePoint, cancelPoint, join);
+                pointFeedback, savePoint, cancelPoint, join);
             profileForm.addEventListener('submit', event => {
                 event.preventDefault();
                 if (mutationCount) return;
@@ -233,7 +260,7 @@
                     pointFeedback.textContent = 'Сначала сохраните примерную точку на карте.';
                     return;
                 }
-                lobbyAction('join', {...point, age: Number(age.value), gender: gender.value, adult_confirmed: adult.checked});
+                lobbyAction('join', {...point, age: Number(age.value), gender: gender.value});
             });
             content.append(profileForm);
         }
@@ -245,8 +272,13 @@
             if (snapshot === lastMarkers) return;
             lastMarkers = snapshot;
             layers.clearLayers();
-            if (mode === 'profile' && validPoint(point)) {
-                window.L.circleMarker(coords(point), {radius: 8, color: '#236649', fillOpacity: 0.8}).addTo(layers);
+            if (validPoint(point)) {
+                const icon = window.L.divIcon({
+                    className: 'dating-game-pin dating-game-own-point',
+                    html: element('span', 'Вы'), iconSize: [48, 48],
+                });
+                window.L.marker(coords(point), {icon, title: 'Вы · изменить точку', alt: 'Вы · изменить точку', zIndexOffset: 1000})
+                    .addTo(layers).on('click', openPointEditor);
             }
             if (mode === 'lobby') {
                 for (const person of state.participants || []) {
@@ -274,6 +306,45 @@
             }
         }
 
+
+        function openPointEditor() {
+            if (!map || !saveProfilePoint || wrapper.querySelector('.dating-game-point-editor')) return;
+            const editor = element('section', '', 'dating-game-sheet dating-game-point-editor');
+            editor.setAttribute('aria-label', 'Моя точка на карте');
+            const feedback = element('p', 'Передвиньте карту, чтобы метка оказалась над вашей точкой.');
+            feedback.setAttribute('role', 'status');
+            const close = () => {
+                editor.remove();
+                content.hidden = false;
+                marker.textContent = mode === 'profile' ? '📍' :
+                    mode === 'pair' && ['place', 'time'].includes(state.pair.stage) ? pairSigns[state.pair.my_symbol] : '';
+            };
+            const save = button('Сохранить', async () => {
+                const next = centerPoint();
+                save.disabled = true;
+                cancel.disabled = true;
+                try {
+                    await saveProfilePoint(next);
+                    if (!active) return;
+                    state.game_point = next;
+                    point = next;
+                    if (pointFeedback) pointFeedback.textContent = 'Точка сохранена.';
+                    drawMarkers();
+                    close();
+                } catch {
+                    feedback.textContent = 'Не удалось сохранить точку. Попробуйте ещё раз.';
+                    save.disabled = false;
+                    cancel.disabled = false;
+                }
+            });
+            const cancel = button('Отмена', close);
+            editor.append(feedback, button('Мой район', locate), save, cancel);
+            content.hidden = true;
+            wrapper.append(editor);
+            marker.textContent = '📍';
+            if (validPoint(point)) map.setView(coords(point), map.getZoom?.() ?? 16, {animate: false});
+            cancel.focus();
+        }
         function safetyButtons(section, send) {
             section.append(button('Заблокировать', () => {
                 if (window.confirm('Заблокировать участника?')) send('block');
@@ -326,7 +397,7 @@
                 content.append(element('p', 'Подтвердите встречу до ' + timeLabel(pair.deadline_at)));
             }
             if (pair.stage === 'place') {
-                content.append(element('p', 'Сдвиньте карту вручную. Совместите знаки в пределах 30 м и остановитесь на 3 секунды.'));
+                content.append(element('p', 'Сдвиньте карту вручную. Совместите знаки в пределах 30 м и остановитесь на 5 секунд.'));
                 clockLabel = element('p');
                 clockLabel.setAttribute('role', 'status');
                 content.append(clockLabel);
@@ -344,6 +415,24 @@
                 if (pair.my_showed_interest) content.append(element('p', 'Ваш ответ сохранён.'));
                 else content.append(button('Хочу ещё встретиться', () => pairAction('answer', {yes: true})));
                 content.append(button('Нет, в лобби', () => pairAction('answer', {yes: false})));
+                const cancel = button('Отменить встречу', () => {
+                    if (content.querySelector('.dating-game-cancel')) return;
+                    const warning = element('div', '', 'dating-game-cancel');
+                    warning.setAttribute('role', 'group');
+                    warning.setAttribute('aria-label', 'Отмена встречи');
+                    const keep = button('Оставить встречу', () => {
+                        warning.remove();
+                        cancel.focus();
+                    });
+                    warning.append(
+                        element('p', 'Если отмените встречу, второй участник увидит ваш профиль'),
+                        button('Отменить встречу', () => pairAction('cancel', {confirm_disclosure: true})),
+                        keep,
+                    );
+                    cancel.after(warning);
+                    keep.focus();
+                });
+                content.append(cancel);
             } else {
                 content.append(button('Выйти из встречи', () => {
                     if (window.confirm('Выйти из встречи?')) pairAction('cancel');
@@ -372,14 +461,12 @@
                 profileForm = undefined;
                 selectedSlots = undefined;
                 point = state.game_point;
-                const location = pair?.place || pair?.my_position || point;
-                if (map && validPoint(location)) map.setView(coords(location), 16, {animate: false});
             }
-            marker.textContent = mode === 'profile' ? '⌖' : mode === 'pair' && ['place', 'time'].includes(pair.stage) ? pairSigns[pair.my_symbol] : '';
+            marker.textContent = content.hidden || mode === 'profile' ? '📍' : mode === 'pair' && ['place', 'time'].includes(pair.stage) ? pairSigns[pair.my_symbol] : '';
             countdownEnd = !dragPair && pair?.overlap_started_at && pair.stage === 'place'
                 ? new Date(pair.overlap_started_at).getTime() + overlapDuration : 0;
             drawMarkers();
-            const renderKey = JSON.stringify([mode, mode === 'profile' ? modeKey : state, selectedPerson]);
+            const renderKey = JSON.stringify([mode, mode === 'profile' ? pair : state, selectedPerson]);
             if (renderKey === lastRender) {
                 if (mode === 'profile') roundLabel.textContent = 'Следующий раунд в ' + timeLabel(state.round_closes_at);
                 return;
@@ -389,8 +476,27 @@
             content.replaceChildren();
             content.append(button('Мой район', locate));
             if (invite) content.append(button('Пригласить', invite));
+            if (pair?.stage === 'closed') {
+                content.append(element('p', endMessages[pair.close_reason] || 'Встреча завершена.'));
+                if (/^https:\/\/(?:t\.me|telegram\.me)\/[\w+/-]+(?:\?[^\s]*)?$/i.test(pair.cancelled_profile_url || '')) {
+                    const profile = element('a', 'Профиль доверия в Telegram');
+                    profile.href = pair.cancelled_profile_url;
+                    profile.target = '_blank';
+                    profile.rel = 'noopener noreferrer';
+                    profile.addEventListener('click', event => {
+                        const webApp = window.Telegram?.WebApp;
+                        if (!webApp?.openTelegramLink) return;
+                        try {
+                            webApp.openTelegramLink(profile.href);
+                            event.preventDefault();
+                        } catch {
+                            // Keep browser navigation available.
+                        }
+                    });
+                    content.append(profile);
+                }
+            }
             if (mode === 'profile') {
-                if (pair?.stage === 'closed') content.append(element('p', endMessages[pair.close_reason] || 'Встреча завершена.'));
                 renderProfile();
                 roundLabel.textContent = 'Следующий раунд в ' + timeLabel(state.round_closes_at);
             } else if (mode === 'lobby') renderLobby();
@@ -415,7 +521,9 @@
             resizeObserver?.disconnect();
             window.clearInterval(fallback);
             window.clearInterval(clock);
+            const camera = map && {center: map.getCenter(), zoom: map.getZoom?.()};
             map?.remove();
+            return camera;
         };
     }
 

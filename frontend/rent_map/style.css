@@ -1327,8 +1327,8 @@ h2 {
 #meetupActions {
   position: fixed;
   z-index: 840;
-  bottom: calc(114px + max(env(safe-area-inset-bottom, 0px), var(--tg-safe-area-inset-bottom, 0px) + var(--tg-content-safe-area-inset-bottom, 0px)));
-  right: calc(12px + max(env(safe-area-inset-right, 0px), var(--tg-safe-area-inset-right, 0px) + var(--tg-content-safe-area-inset-right, 0px)));
+  bottom: calc(12px + max(env(safe-area-inset-bottom, 0px), var(--tg-safe-area-inset-bottom, 0px) + var(--tg-content-safe-area-inset-bottom, 0px)));
+  right: calc(68px + max(env(safe-area-inset-right, 0px), var(--tg-safe-area-inset-right, 0px) + var(--tg-content-safe-area-inset-right, 0px)));
   display: flex;
   gap: 8px;
 }
@@ -1412,6 +1412,7 @@ h2 {
   text-align: center;
   -webkit-text-stroke: 1px white;
 }
+.group-map-mode .group-mistrust-arrow span { color: #a32828; }
 .group-map-mode .profile-point-menu :is(button, a):hover { background: transparent; }
 .group-map-mode .profile-point-menu :is(button, a) span { padding: 2px 4px; background: white; }
 .group-map-mode .profile-point-menu .button.primary { color: white; border-color: var(--teal); }

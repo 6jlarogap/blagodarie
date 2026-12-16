@@ -3141,6 +3141,17 @@ class DatingProfile(models.Model):
     settings = models.JSONField(default=dict)
 
 
+class DatingInvitationView(models.Model):
+    invite = models.CharField(max_length=64)
+    recipient = models.ForeignKey(Profile, on_delete=models.CASCADE)
+    viewed_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=['invite', 'recipient'], name='dating_invite_first_view'),
+        ]
+
+
 class DatingInvitation(models.Model):
     inviter = models.ForeignKey(Profile, on_delete=models.CASCADE)
     date = models.DateField(null=True, blank=True)

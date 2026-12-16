@@ -8,7 +8,7 @@ from .dating_round import (
 )
 
 
-OVERLAP = timedelta(seconds=3)
+OVERLAP = timedelta(seconds=5)
 SLOT = timedelta(minutes=30)
 
 
@@ -74,6 +74,13 @@ def update_earliest(pair, now):
     earliest = min((value for value in common if datetime.fromisoformat(value) > now), default=None)
     if earliest != pair['earliest_slot']:
         pair.update(earliest_slot=earliest, confirmed=[])
+
+
+def leave_lobby(people, actor):
+    people[actor].update(active=False, liked=[])
+    for other in people.values():
+        if actor in other['liked']:
+            other['liked'].remove(actor)
 
 
 def advance(state, now, allowed, actor=None):
@@ -152,10 +159,7 @@ def act(state, actor, data, now, allowed, profile_card):
             return
         if action == 'leave':
             if person:
-                person.update(active=False, liked=[])
-                for other in people.values():
-                    if actor in other['liked']:
-                        other['liked'].remove(actor)
+                leave_lobby(people, actor)
             return
         target = target_for(people, data.get('person_id'))
         if not person.get('active') or not target or target == actor or not allowed(actor, target):
@@ -170,7 +174,12 @@ def act(state, actor, data, now, allowed, profile_card):
         raise DatingActionError('Pair unavailable.')
     stage = pair['stage']
     if action == 'cancel':
+        if stage == 'followup':
+            if data.get('confirm_disclosure') is not True:
+                raise DatingActionError('Confirm sharing your profile before cancelling the meeting.')
         close(pair, 'participant_cancelled')
+        if stage == 'followup':
+            pair['cancelled_by'] = actor
     elif action in ('movement_started', 'position') and stage in {'place', 'time'}:
         position = point(data) if action == 'position' else None
         if action == 'position':

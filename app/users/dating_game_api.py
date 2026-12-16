@@ -16,7 +16,13 @@ from .dating_clock import aware_time
 from .dating_invites import mark_invite_joined
 from .dating_live import notify_dating
 from .dating_round import DatingActionError
-from .models import DatingGame
+from .models import DatingGame, Profile, TelegramApiMixin
+
+
+def profile_point(profile):
+    if profile is not None and profile.latitude is not None and profile.longitude is not None:
+        return {'latitude': float(profile.latitude), 'longitude': float(profile.longitude)}
+    return None
 
 
 def access(state, user):
@@ -29,6 +35,15 @@ def access(state, user):
         str(item.pk): item for item in get_user_model().objects.filter(pk__in=ids, is_active=True).select_related('profile')
         if getattr(item, 'profile', None) and item.profile.owner_id is None
     }
+    # Refresh the lobby before advancing a round, including in the background worker.
+    people = state.get('people', {})
+    for key, person in people.items():
+        if not person['active']:
+            continue
+        point = profile_point(users[key].profile if key in users else None)
+        person['point'] = point
+        if point is None:
+            dating_game.leave_lobby(people, key)
     if user:
         users[str(user.pk)] = user
 
@@ -46,15 +61,14 @@ def access(state, user):
 def profile_card(settings, previous, data):
     age = data.get('age', previous.get('age', settings['age']))
     gender = data.get('gender')
-    adult = data.get('adult_confirmed', previous.get('adult_confirmed', settings['adult_confirmed']))
     pseudonym = data.get('pseudonym', previous.get('pseudonym', settings['pseudonym'])) or ''
-    if type(age) is not int or not 18 <= age <= 120 or adult is not True:
-        raise DatingActionError('Confirm you are an adult and enter your age.')
+    if type(age) is not int or not 18 <= age <= 120:
+        raise DatingActionError('Enter your age from 18 to 120.')
     if gender not in ('female', 'male'):
         raise DatingActionError('Choose a gender.')
     if not isinstance(pseudonym, str) or len(pseudonym) > 40:
         raise DatingActionError('Enter up to 40 characters for the display name.')
-    return {'age': age, 'gender': gender, 'adult_confirmed': adult, 'pseudonym': pseudonym.strip()}
+    return {'age': age, 'gender': gender, 'pseudonym': pseudonym.strip()}
 
 
 def save_game(game, previous, notify=True):
@@ -93,6 +107,7 @@ class DatingGameAPI(DatingAPI):
         error = None
         with transaction.atomic():
             game, _ = DatingGame.objects.select_for_update().get_or_create(pk=1)
+            profile.refresh_from_db(fields=('latitude', 'longitude'))
             now = aware_time(timezone.now()).astimezone(datetime_timezone.utc)
             state = game.state
             previous = deepcopy(state)
@@ -107,6 +122,10 @@ class DatingGameAPI(DatingAPI):
                         card = profile_card(settings, state['people'].get(actor, {}), data)
                     dating_game.act(state, actor, data, now, allowed, card)
                     if card is not None:
+                        location = state['people'][actor]['point']
+                        if profile.put_geodata(**location):
+                            from .group_map_events import publish_map_changed
+                            transaction.on_commit(lambda: publish_map_changed(request.user.pk), robust=True)
                         mark_invite_joined(profile, None, now)
                     if action == 'answer' and data.get('yes') is True:
                         pair = dating_game.current_pair(state['people'], state['pairs'], actor)
@@ -117,6 +136,15 @@ class DatingGameAPI(DatingAPI):
                     error = failure
             save_game(game, previous, notify)
             result = dating_game.view(state, actor, now, allowed)
+            result['game_point'] = profile_point(profile)
+            if result['pair'] and result['pair']['stage'] == 'closed':
+                pair = state['pairs'][result['pair']['id']]
+                cancelled_by = pair.get('cancelled_by')
+                if cancelled_by and cancelled_by != actor and actor in pair['people']:
+                    source = Profile.objects.filter(user_id=cancelled_by, user__is_active=True).select_related('user').first()
+                    if source and people_allow_each_other(request.user, source.user):
+                        result['pair']['cancelled_by'] = str(source.uuid)
+                        result['pair']['cancelled_profile_url'] = TelegramApiMixin().get_deeplink(source.user) or None
             for key, value in result['profile'].items():
                 if key != 'gender' and value is None:
                     result['profile'][key] = settings[key]

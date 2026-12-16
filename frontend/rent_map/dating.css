@@ -304,7 +304,10 @@ body.dating-standalone {
     max-width: none;
     max-height: none;
     margin: 0;
-    padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom);
+    --dating-game-safe-top: env(safe-area-inset-top, 0px);
+    --dating-game-safe-bottom: env(safe-area-inset-bottom, 0px);
+    --dating-game-controls-top: calc(var(--dating-game-safe-top) + 52px);
+    padding: 0;
     display: flex;
     flex-direction: column;
 }
@@ -312,42 +315,35 @@ body.dating-standalone {
 .group-map-mode .dating-panel:has(.dating-game) {
     border: 0;
     border-radius: 0;
-    padding: max(env(safe-area-inset-top, 0px), (var(--tg-safe-area-inset-top, 0px) + var(--tg-content-safe-area-inset-top, 0px)))
-        0 max(env(safe-area-inset-bottom, 0px), (var(--tg-safe-area-inset-bottom, 0px) + var(--tg-content-safe-area-inset-bottom, 0px)));
+    --dating-game-safe-top: max(env(safe-area-inset-top, 0px), var(--tg-safe-area-inset-top, 0px) + var(--tg-content-safe-area-inset-top, 0px));
+    --dating-game-safe-bottom: max(env(safe-area-inset-bottom, 0px), var(--tg-safe-area-inset-bottom, 0px) + var(--tg-content-safe-area-inset-bottom, 0px));
+    --dating-game-controls-top: var(--dating-game-safe-top);
 }
-.group-map-mode .dating-panel:has(.dating-game) .dating-body { margin-block: 0; }
-.group-map-mode .dating-game-sheet { background: var(--tg-theme-bg-color, #fff); border-radius: 0; }
-.group-map-mode .dating-game .leaflet-top.leaflet-right {
-    right: max(env(safe-area-inset-right, 0px), (var(--tg-safe-area-inset-right, 0px) + var(--tg-content-safe-area-inset-right, 0px)));
-}
-.group-map-mode:has(.dating-panel:not([hidden])) .profile-point-control { z-index: auto; }
-.group-map-mode:has(.dating-panel:not([hidden])) .profile-point-menu {
-    z-index: 1201;
-    max-width: calc(100vw - 80px - max(env(safe-area-inset-left, 0px), (var(--tg-safe-area-inset-left, 0px) + var(--tg-content-safe-area-inset-left, 0px)))
-        - max(env(safe-area-inset-right, 0px), (var(--tg-safe-area-inset-right, 0px) + var(--tg-content-safe-area-inset-right, 0px))));
-}
-.group-map-mode .dating-panel .dating-toolbar,
-.group-map-mode:has(.dating-panel:not([hidden])) .profile-point-menu > :not(:is(#groupPeople, #groupEvening, #groupDating)) {
-    display: none;
-}
-.dating-panel[hidden]:has(.dating-game) {
-    display: none;
-}
-
-.dating-panel:has(.dating-game) .dating-body {
+.group-map-mode +.dating-panel:has(.dating-game) .dating-body {
     flex: 1;
     min-height: 0;
 }
-
 .dating-panel:has(.dating-game) .dating-toolbar,
 .dating-panel:has(.dating-game) > .dating-status {
+    position: absolute;
+    inset-inline: 0;
+    z-index: 4;
     padding-inline: 1rem;
 }
-
+.dating-panel:has(.dating-game) .dating-toolbar {
+    inset-block-start: var(--dating-game-safe-top);
+}
+.dating-panel:has(.dating-game) > .dating-status,
+.dating-game .leaflet-top {
+    inset-block-start: var(--dating-game-controls-top);
+}
+.dating-game .leaflet-bottom {
+    inset-block-end: var(--dating-game-safe-bottom);
+}
 .dating-game {
     position: relative;
     display: grid;
-    grid-template-rows: minmax(0, 1fr) auto;
+    grid-template-rows: minmax(0, 1fr);
     height: 100%;
     min-height: 0;
     background: #e4ede7;
@@ -373,13 +369,15 @@ body.dating-standalone {
 }
 
 .dating-game-sheet {
-    position: relative;
-    grid-area: 2 / 1;
+  grid-area: 1 / 1;
+  align-self: end;
+  z-index: 2;
     max-height: min(45dvh, 30rem);
     overflow-y: auto;
     overscroll-behavior: contain;
     padding: 0.6rem 1rem;
-    background: var(--tg-theme-bg-color, #f8faf8);
+    padding-bottom: calc(0.6rem + var(--dating-game-safe-bottom));
+    background: color-mix(in srgb, var(--tg-theme-bg-color, #f8faf8) 88%, transparent);
     color: var(--tg-theme-text-color, #183026);
     border-radius: 1rem 1rem 0 0;
 }
