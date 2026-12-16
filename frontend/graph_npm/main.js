@@ -989,6 +989,7 @@ import { mergeGraphLinks, mergeGraphNodes } from './progressive-graph.js';
     }
 
     async function show_popup(node) {
+    menu_wrapper.querySelector('.group-popup-contacts')?.remove();
         menu__btns.classList.remove('display--none');
         menu__btns.classList.remove('text-align--center');
         select_node(node);
@@ -996,7 +997,35 @@ import { mergeGraphLinks, mergeGraphNodes } from './progressive-graph.js';
             menu__title_span.textContent =
                 ('first_name_orig' in node) ? node.first_name_orig : node.first_name;
             menu_wrapper.classList.add("menu-wrapper--active");
-            if (service_mode) {
+            if (embedded_group && (node.latitude == null || node.longitude == null)) {
+            const contacts = document.createElement('section');
+            contacts.className = 'group-popup-contacts';
+            contacts.setAttribute('aria-label', 'Контакты доверия и недоверия');
+            const heading = document.createElement('p');
+            heading.textContent = 'Контакты доверия и недоверия';
+            contacts.append(heading);
+            const entries = document.createElement('ul');
+            for (const link of data.links || []) {
+                const source = endpoint_node(link.source);
+                const target = endpoint_node(link.target);
+                if (!source || !target || String(target.id) !== String(node.id)) continue;
+                if (![attitudes.trust, attitudes.mistrust].includes(link.attitude)) continue;
+                const entry = document.createElement('li');
+                const relation = link.attitude === attitudes.trust ? 'Доверие' : 'Недоверие';
+                entry.textContent = `${source.first_name_orig || source.first_name} · ${relation}`;
+                entries.append(entry);
+            }
+            if (entries.childElementCount) contacts.append(entries);
+            else {
+                const empty = document.createElement('p');
+                empty.textContent = 'Нет доступных контактов.';
+                contacts.append(empty);
+            }
+            menu__btns.classList.add('display--none');
+            menu__btns.after(contacts);
+            return;
+        }
+        if (service_mode) {
                 const role = node.presentationOnly ? 'Вы · вне списка участников' : node.is_executor ? 'Исполнитель' : 'Подтверждённый участник';
                 const gender = node.gender === 'm' ? 'Мужчина' : node.gender === 'f' ? 'Женщина' : 'Пол не указан';
                 menu__title_span.textContent = `${node.first_name} · ${role} · ${gender}`;
@@ -1181,7 +1210,10 @@ import { mergeGraphLinks, mergeGraphNodes } from './progressive-graph.js';
             String(node.id) === String(presentation_viewer.id) || (presentation_viewer.uuid && node.uuid === presentation_viewer.uuid)));
         data = { ...graphData, nodes: graphData === data && viewer_present ? data.nodes : mergeGraphNodes(incremental || graphData === data ? data.nodes : [], graphData.nodes || [], presentation_viewer) };
         if (!incremental && confirmed_links.length) data.links = mergeGraphLinks(confirmed_links, data.links || [], data.nodes);
-        graphData = data;
+        if (embedded_group) {
+        data.links = (data.links || []).filter(link => [attitudes.trust, attitudes.mistrust].includes(link.attitude));
+    }
+    graphData = data;
         Graph.graphData(graphData);
         drag_objects_dirty = true;
     };

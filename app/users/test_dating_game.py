@@ -76,7 +76,10 @@ class DatingGameTest(TestCase):
         self.advance()
         self.assertIsNone(self.view('1')['pair']['place'])
         self.act('2', 'position', latitude=52.5202, longitude=13.405)
-        self.now += timedelta(seconds=3)
+        self.now += timedelta(seconds=4)
+        self.advance()
+        self.assertIsNone(self.view('2')['pair']['place'])
+        self.now += timedelta(seconds=1)
         self.advance()
         self.assertEqual(self.view('2')['pair']['place'], self.point)
 
@@ -99,7 +102,7 @@ class DatingGameTest(TestCase):
         self.draw()
         for actor in ('1', '2'):
             self.move(actor, **self.point)
-        self.now += timedelta(seconds=3)
+        self.now += timedelta(seconds=5)
         self.advance()
         early, middle, late = self.view('1')['pair']['available_slots'][:3]
         self.act('1', 'select_slots', slots=[early, middle, late])
@@ -141,7 +144,7 @@ class DatingGameTest(TestCase):
         self.draw()
         for actor in ('1', '2'):
             self.move(actor, **self.point)
-        self.now += timedelta(seconds=3)
+        self.now += timedelta(seconds=5)
         self.advance()
         first_pair = self.view('1')['pair']
         slot = first_pair['available_slots'][0]
@@ -173,7 +176,7 @@ class DatingGameTest(TestCase):
         self.draw()
         for actor in ('1', '2'):
             self.move(actor, **self.point)
-        self.now += timedelta(seconds=3)
+        self.now += timedelta(seconds=5)
         self.advance()
         pair_id = self.view('1')['pair']['id']
         slot = self.view('1')['pair']['available_slots'][0]
@@ -206,6 +209,9 @@ class DatingGameAPITest(DjangoTestCase):
 
     def setUp(self):
         self.client = APIClient()
+        geocode = patch('app.models.GeoPointAddressModel.coordinates_to_address', return_value=None)
+        geocode.start()
+        self.addCleanup(geocode.stop)
         self.first = self.create_user('first')
         self.second = self.create_user('second')
         self.observer = self.create_user('observer')
@@ -233,7 +239,7 @@ class DatingGameAPITest(DjangoTestCase):
     def join(self, user, closes_at):
         return self.post(
             user, 'join', round_closes_at=closes_at, latitude=52.52, longitude=13.405,
-            age=25, gender='female' if user == self.first else 'male', adult_confirmed=True,
+            age=25, gender='female' if user == self.first else 'male',
         )
 
     def test_explicit_publication_private_like_retry_and_pair_authorization(self):
@@ -247,7 +253,7 @@ class DatingGameAPITest(DjangoTestCase):
                   age=25, gender='other', latitude=52.52, longitude=13.405)
         with self.captureOnCommitCallbacks() as callbacks:
             self.join(self.first, closes_at)
-        self.assertEqual(len(callbacks), 1)
+        self.assertEqual(len(callbacks), 2)
         self.assertEqual(self.read(self.observer)['participant_count'], 1)
         self.assertEqual(self.read(self.observer)['participants'], [])
         self.join(self.second, closes_at)
@@ -266,6 +272,50 @@ class DatingGameAPITest(DjangoTestCase):
         self.post(self.observer, 'cancel', status=400, pair_id=pair['id'])
         self.post(self.first, 'join', status=400, round_closes_at=closes_at,
                   latitude=52.52, longitude=13.405)
+
+    def test_profile_point_updates_and_removal_leave_the_lobby(self):
+        closes_at = self.read(self.first)['round_closes_at']
+        self.join(self.first, closes_at)
+        self.join(self.second, closes_at)
+        profile = Profile.objects.get(user=self.first)
+        self.assertEqual(float(profile.latitude), 52.52)
+        profile.put_geodata(50.0, 10.0)
+        self.assertEqual(self.read(self.second)['participants'][0]['latitude'], 50.0)
+        profile.put_geodata(None, None)
+        self.assertFalse(self.read(self.first)['joined'])
+        self.assertIsNone(self.read(self.first)['game_point'])
+        self.assertEqual(self.read(self.second)['participants'], [])
+
+    def test_cancellation_reveals_only_the_cancelling_profile_to_the_other_participant(self):
+        closes_at = self.read(self.first)['round_closes_at']
+        for user in (self.first, self.second):
+            self.join(user, closes_at)
+        for user in (self.first, self.second):
+            other = self.read(user)['participants'][0]['person_id']
+            self.post(user, 'like', round_closes_at=closes_at, person_id=other)
+        self.clock.return_value += timedelta(minutes=5)
+        pair_id = self.read(self.first)['pair']['id']
+        for user in (self.first, self.second):
+            self.post(user, 'movement_started', pair_id=pair_id)
+            self.post(user, 'position', pair_id=pair_id, latitude=52.52, longitude=13.405)
+        self.clock.return_value += timedelta(seconds=5)
+        pair = self.read(self.first)['pair']
+        slot = pair['available_slots'][0]
+        for user in (self.first, self.second):
+            self.post(user, 'select_slots', pair_id=pair_id, slots=[slot])
+        for user in (self.first, self.second):
+            self.post(user, 'confirm', pair_id=pair_id, slot=slot, place=pair['place'])
+        self.post(self.first, 'cancel', pair_id=pair_id, status=400)
+        self.assertNotIn('cancelled_by', self.read(self.second)['pair'])
+        own = self.post(self.first, 'cancel', pair_id=pair_id, confirm_disclosure=True)
+        self.assertNotIn('cancelled_by', own['pair'])
+        with patch('users.dating_game_api.TelegramApiMixin.get_deeplink', return_value='https://t.me/DoveraBot?start=first') as get_deeplink:
+            peer = self.read(self.second)['pair']
+        self.assertEqual(peer['cancelled_by'], str(self.first.profile.uuid))
+        self.assertEqual(peer['cancelled_profile_url'], 'https://t.me/DoveraBot?start=first')
+        get_deeplink.assert_called_once_with(self.first)
+        self.assertNotIn('cancelled_profile_url', own['pair'])
+        self.assertIsNone(self.read(self.observer)['pair'])
 
     def test_requires_an_explicit_supported_gender_and_rejects_report_action(self):
         initial = self.read(self.first)

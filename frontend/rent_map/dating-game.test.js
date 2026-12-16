@@ -15,10 +15,28 @@ class Node {
         this.textContent = text;
     }
 
-    append(...children) { this.children.push(...children); }
-    replaceChildren(...children) { this.children = children; }
+    append(...children) {
+        this.children.push(...children);
+        for (const child of children) child.parentElement = this;
+    }
+    replaceChildren(...children) { this.children = []; this.append(...children); }
     addEventListener(name, handler) { this.listeners[name] = handler; }
     setAttribute() {}
+
+    focus() {}
+    querySelector(selector) {
+        return find(this, node => node.className === selector.slice(1));
+    }
+    after(node) {
+        const siblings = this.parentElement.children;
+        siblings.splice(siblings.indexOf(this) + 1, 0, node);
+        node.parentElement = this.parentElement;
+    }
+    remove() {
+        const siblings = this.parentElement.children;
+        siblings.splice(siblings.indexOf(this), 1);
+        this.parentElement = undefined;
+    }
 }
 
 function find(node, condition) {
@@ -32,13 +50,15 @@ function find(node, condition) {
 function fixture(initialState) {
     let state = initialState;
     let current = [55, 37];
+    let zoom = 11;
     const calls = [];
     const circles = [];
     const mapEvents = {};
     const layer = {addTo: () => layer, on() {}, clearLayers() {}};
     const map = {
         attributionControl: {setPrefix(prefix) { this.prefix = prefix; }},
-        setView: value => { current = value; },
+        setView: (value, nextZoom) => { current = value; zoom = nextZoom ?? zoom; },
+        getZoom: () => zoom,
         on: (name, handler) => { mapEvents[name] = handler; },
         getCenter: () => ({wrap: () => ({lat: current[0], lng: current[1]})}),
         dragging: {moving: () => false},
@@ -63,7 +83,7 @@ function fixture(initialState) {
             constructor(label, value) { super('option', label); this.value = value; }
         }});
     let push;
-    const release = window.datingGame.mount({body, status, invitationToken: 'dating_test', getMapCenter: () => current,
+    const release = window.datingGame.mount({body, status, invitationToken: 'dating_test', getMapCenter: () => ({center: current, zoom}),
         api: async (route, method, data) => {
             calls.push([route, method, data]);
             return state;
@@ -102,9 +122,29 @@ test('opening from a QR and centering with GPS only save a point after an explic
     find(game.body, node => node.tagName === 'form').listeners.submit({preventDefault() {}});
     await settle();
     assert.deepEqual(game.actions(), [{action: 'join', round_closes_at: round.round_closes_at, latitude: 56, longitude: 38,
-        age: 30, gender: 'female', adult_confirmed: true}]);
+        age: 30, gender: 'female'}]);
     assert.deepEqual(game.calls.filter(([, method]) => method === 'POST').map(([route]) => route), ['invite/dating_test/', 'lobby/']);
     game.release();
+});
+
+test('the game keeps and returns the group map center and zoom through all modes', async () => {
+    const gamePoint = {latitude: 56, longitude: 38};
+    const game = fixture({...round, game_point: gamePoint});
+    await settle();
+    assert.deepEqual(game.current(), [55, 37]);
+    assert.equal(game.map.getZoom(), 11);
+
+    game.map.setView([57, 39], 13);
+    game.setState({...round, joined: true, game_point: gamePoint});
+    await game.push();
+    assert.deepEqual(game.current(), [57, 39]);
+    game.setState({...round, pair: {id: 42, stage: 'place', my_symbol: 'yin', my_position: gamePoint}});
+    await game.push();
+    assert.deepEqual(game.current(), [57, 39]);
+
+    const camera = game.release();
+    assert.deepEqual(camera.center.wrap(), {lat: 57, lng: 39});
+    assert.equal(camera.zoom, 13);
 });
 
 test('a live update opens pair controls and only manual panning sends position', async () => {
@@ -130,6 +170,27 @@ test('a follow-up can be declined after privately answering yes', async () => {
     game.click('Нет, в лобби');
     await settle();
     assert.deepEqual(game.actions(), [{action: 'answer', pair_id: 42, yes: false}]);
+    game.release();
+});
+
+test('cancelling a confirmed meeting discloses the profile only after confirmation', async () => {
+    const pair = {id: 42, stage: 'followup'};
+    const game = fixture({...round, pair});
+    await settle();
+    game.click('Отменить встречу');
+    assert.ok(find(game.body, node => node.textContent === 'Если отмените встречу, второй участник увидит ваш профиль'));
+    game.click('Оставить встречу');
+    assert.deepEqual(game.actions(), []);
+    game.click('Отменить встречу');
+    const warning = find(game.body, node => node.className === 'dating-game-cancel');
+    find(warning, node => node.textContent === 'Отменить встречу').listeners.click();
+    await settle();
+    assert.deepEqual(game.actions(), [{action: 'cancel', pair_id: 42, confirm_disclosure: true}]);
+
+    const profileUrl = 'https://t.me/example_bot?start=profile_example';
+    game.setState({...round, pair: {...pair, stage: 'closed', cancelled_profile_url: profileUrl}});
+    await game.push();
+    assert.equal(find(game.body, node => node.textContent === 'Профиль доверия в Telegram').href, profileUrl);
     game.release();
 });
 

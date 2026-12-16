@@ -27,14 +27,18 @@ class DatingAPITests(TestCase):
             bot_url, {**credentials, 'tg_uid': uid + 1}, format='json',
         ).status_code, 403)
 
-        self.client.force_authenticate(self.first)
-        miniapp = self.client.post(self.base + 'invite/', {'current_lobby': True}, format='json')
-        self.assertEqual(miniapp.status_code, 200)
-        self.client.force_authenticate(None)
-        bot = self.client.post(bot_url, credentials, format='json')
-        self.assertEqual(bot.status_code, 200)
-        self.assertEqual(bot.data['url'], miniapp.data['url'])
-        self.assertEqual(bot.data['start_param'], miniapp.data['start_param'])
+        with override_settings(TELEGRAM_BOT_USERNAME=None), patch(
+            'users.models.TelegramApiMixin.get_bot_data',
+            return_value={'username': 'dating_test_bot'},
+        ):
+            self.client.force_authenticate(self.first)
+            miniapp = self.client.post(self.base + 'invite/', {'current_lobby': True}, format='json')
+            self.assertEqual(miniapp.status_code, 200)
+            self.client.force_authenticate(None)
+            bot = self.client.post(bot_url, credentials, format='json')
+            self.assertEqual(bot.status_code, 200)
+            self.assertEqual(bot.data['url'], miniapp.data['url'])
+            self.assertEqual(bot.data['start_param'], miniapp.data['start_param'])
 
     base = '/api/group/evening/dating/'
     start = datetime(2026, 12, 12, 18, tzinfo=timezone.utc)
@@ -137,6 +141,8 @@ class DatingAPITests(TestCase):
         return pair_id
 
     def test_invite_reuses_link_and_revocation_invalidates_preview(self):
+        from .models import DatingInvitationView
+
         self.assertIn(self.client.post(self.base + 'invite/').status_code, (401, 403))
         self.as_user(self.first)
         invitation = self.client.post(self.base + 'invite/').data
@@ -144,7 +150,11 @@ class DatingAPITests(TestCase):
         self.assertIn('?start=' + invitation['start_param'], invitation['url'])
         self.assertEqual(self.client.post(self.base + 'invite/').data['url'], invitation['url'])
         preview = self.base + f'invite/{invitation["start_param"]}/'
+        self.assertEqual(self.client.get(preview).status_code, 404)
+        self.assertFalse(DatingInvitationView.objects.exists())
         self.as_user(self.second)
+        self.assertFalse(self.client.get(preview).data['accepted'])
+        first_view = DatingInvitationView.objects.get()
         self.assertFalse(self.client.get(preview).data['accepted'])
         self.assertTrue(self.client.post(preview).data['accepted'])
         self.assertTrue(self.client.post(preview).data['accepted'])
@@ -153,6 +163,7 @@ class DatingAPITests(TestCase):
         self.as_user(self.second)
         self.assertEqual(self.client.get(preview).status_code, 404)
         self.assertEqual(self.client.post(preview).status_code, 404)
+        self.assertEqual(DatingInvitationView.objects.get().viewed_at, first_view.viewed_at)
 
     def test_expired_and_excluded_invitations_are_unavailable(self):
         self.as_user(self.first)

@@ -35,7 +35,7 @@ class ServiceMapTests(TestCase):
     def authenticate(self):
         self.client.credentials(HTTP_AUTHORIZATION='Token ' + self.token.key)
 
-    def test_group_dataset_only_contains_members_and_directed_trust(self):
+    def test_group_dataset_only_contains_members_and_directed_trust_and_mistrust(self):
         group = TgGroup.objects.create(chat_id=-123, title='Group', type='group')
         member = Oauth.objects.create(user=self.owner, provider=Oauth.PROVIDER_TELEGRAM, uid='group-owner')
         member.groups.add(group)
@@ -47,8 +47,8 @@ class ServiceMapTests(TestCase):
         Oauth.objects.create(user=third, provider=Oauth.PROVIDER_TELEGRAM, uid='group-third').groups.add(group)
         CurrentState.objects.create(user_from=self.owner, user_to=other, attitude=CurrentState.TRUST)
         CurrentState.objects.create(user_from=other, user_to=self.owner, attitude=CurrentState.TRUST)
-        CurrentState.objects.create(user_from=third, user_to=other, attitude=CurrentState.ACQ)
-        CurrentState.objects.create(user_from=other, user_to=third, attitude=CurrentState.MISTRUST)
+        CurrentState.objects.create(user_from=third, user_to=self.owner, attitude=CurrentState.MISTRUST)
+        CurrentState.objects.create(user_from=other, user_to=third, attitude=CurrentState.ACQ)
         CurrentState.objects.create(user_from=self.viewer, user_to=self.owner, attitude=CurrentState.TRUST)
         self.assertEqual(self.client.get('/api/group/map/', {'chat_id': -123}).status_code, 401)
         self.authenticate()
@@ -59,8 +59,10 @@ class ServiceMapTests(TestCase):
         self.assertIsNone(nodes[self.owner.pk]['latitude'])
         self.assertIsNone(nodes[third.pk]['latitude'])
         self.assertEqual((nodes[other.pk]['latitude'], nodes[other.pk]['longitude']), (0, 0))
-        self.assertEqual({(link['source'], link['target']) for link in result.data['links']},
-                         {(self.owner.pk, other.pk), (other.pk, self.owner.pk)})
+        self.assertEqual({(link['source'], link['target'], link['attitude']) for link in result.data['links']},
+                         {(self.owner.pk, other.pk, CurrentState.TRUST),
+                          (other.pk, self.owner.pk, CurrentState.TRUST),
+                          (third.pk, self.owner.pk, CurrentState.MISTRUST)})
         self.assertEqual(self.client.get('/api/group/map/', {'chat_id': '9999999999999999999'}).status_code, 400)
 
     def test_group_offers_filter_members_and_keep_visibility_and_activity(self):
