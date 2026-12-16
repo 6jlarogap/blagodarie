@@ -52,7 +52,11 @@ class ServiceMapTests(TestCase):
         CurrentState.objects.create(user_from=self.viewer, user_to=self.owner, attitude=CurrentState.TRUST)
         self.assertEqual(self.client.get('/api/group/map/', {'chat_id': -123}).status_code, 401)
         self.authenticate()
-        result = self.client.get('/api/group/map/', {'chat_id': -123})
+        self.assertEqual(self.client.get('/api/group/map/', {'chat_id': -123}).status_code, 403)
+        self.assertEqual(self.client.get('/api/group/map/', {'scope': 'source', 'chat_id': -123}).status_code, 403)
+        self.assertEqual(self.client.get('/api/group/map/', {'scope': 'mine'}).data['nodes'], [])
+        self.client.force_authenticate(other)
+        result = self.client.get('/api/group/map/', {'scope': 'source', 'chat_id': -123})
         self.assertEqual(result.status_code, 200)
         nodes = {node['id']: node for node in result.data['nodes']}
         self.assertEqual(set(nodes), {self.owner.pk, other.pk, third.pk})
