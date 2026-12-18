@@ -36,7 +36,7 @@
         return new Date(value).toLocaleString('ru-RU', {day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'});
     }
 
-    function mount({body, status, api, getMapCenter, subscribe, invitationToken, invite, openProfilePointPicker, ownPointPopup, saveProfileDetails, sharedMap, onVisibleParticipants, onCancelPoint}) {
+    function mount({body, status, api, getMapCenter, subscribe, invitationToken, invite, openProfilePointPicker, ownPointPopup, saveProfileDetails, sharedMap, hostOwnMarker, onVisibleParticipants, onCancelPoint}) {
         const mapNode = sharedMap ? sharedMap.getContainer() : element('div', '', 'dating-game-map');
         const content = element('section', '', 'dating-game-sheet');
         const trustArrows = sharedMap && document.getElementById('groupTrustArrows');
@@ -366,12 +366,13 @@
             if (!layers) return;
             const pair = state.pair;
             const participants = mode === 'lobby' ? filteredParticipants() : [];
-            onVisibleParticipants?.(participants.map(person => person.profile_uuid).filter(Boolean));
+            const visiblePoints = mode === 'pair' && pair ? [pair.place || pair.other_position] : participants;
+            onVisibleParticipants?.(participants.map(person => person.profile_uuid).filter(Boolean), visiblePoints.filter(validPoint).map(coords), validPoint(point) ? point : null);
             const snapshot = JSON.stringify([mode, point, participants, pair?.stage, pair?.other_position, pair?.overlap_place, pair?.place]);
             if (snapshot === lastMarkers) return;
             lastMarkers = snapshot;
             layers.clearLayers();
-            if (validPoint(point)) {
+            if (!hostOwnMarker && validPoint(point)) {
                 const icon = window.L.divIcon({
                     className: 'dating-game-pin dating-game-own-point',
                     html: element('span', 'Вы'), iconSize: [48, 48],

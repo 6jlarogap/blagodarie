@@ -45,7 +45,7 @@
         else window.open(share, '_blank', 'noopener');
     }
 
-    function attach({request, startParam, standalone = false, getMapCenter, subscribe, openProfilePointPicker, ownPointPopup, saveProfileDetails, sharedMap, onVisibleParticipants, onCancelPoint, onClose}) {
+    function attach({request, startParam, standalone = false, getMapCenter, subscribe, openProfilePointPicker, ownPointPopup, saveProfileDetails, sharedMap, hostOwnMarker, onVisibleParticipants, onCancelPoint, onClose}) {
         const panel = element('section', '', 'dating-panel');
         const dialog = element('dialog', '', 'dating-dialog');
         const body = element('div', '', 'dating-body');
@@ -89,7 +89,7 @@
             panel.hidden = false;
             if (releaseGame) return;
             status.textContent = '';
-            releaseGame = window.datingGame.mount({body, status, api, getMapCenter, subscribe, invitationToken, openProfilePointPicker, ownPointPopup, saveProfileDetails, sharedMap, onVisibleParticipants, onCancelPoint,
+            releaseGame = window.datingGame.mount({body, status, api, getMapCenter, subscribe, invitationToken, openProfilePointPicker, ownPointPopup, saveProfileDetails, sharedMap, hostOwnMarker, onVisibleParticipants, onCancelPoint,
                 invite: () => openInvitation()});
         }
 

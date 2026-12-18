@@ -1246,28 +1246,40 @@
   }
 
   function renderServiceOwnPoint() {
-    if (state.serviceOwnMarker && state.map) state.map.removeLayer(state.serviceOwnMarker);
+    var ownPoint = state.serviceOwnPoint;
+    if (!ownPoint && !state.serviceOwnProfile && state.groupMapMode && state.auth && state.auth.user_uuid && state.groupData) {
+      ownPoint = state.groupData.nodes.find(function (node) { return node.uuid === state.auth.user_uuid; });
+    }
+    var datingActive = document.body.classList.contains('dating-map-active');
+    if (!ownPoint && !state.serviceOwnProfile && datingActive) ownPoint = state.datingOwnPoint;
+    var coords = serviceCoordinates(ownPoint);
+    if (!state.map) return;
+    if (state.groupMapMode && coords) {
+      if (datingActive) $('groupFit').hidden = false;
+      coords[1] += 360 * Math.round((state.map.getCenter().lng - coords[1]) / 360);
+      if (state.serviceOwnMarker) {
+        state.serviceOwnMarker.setLatLng(coords);
+        return;
+      }
+    }
+    if (state.serviceOwnMarker) state.map.removeLayer(state.serviceOwnMarker);
     state.serviceOwnMarker = null;
-    if (document.body.classList.contains('dating-map-active')) return;
-    var coords = serviceCoordinates(state.serviceOwnPoint);
-    if (!coords || !state.map) return;
-    var duplicateMeeting = state.serviceParticipantsMode && state.serviceParticipantRoster &&
+    if (!coords) return;
+    var duplicateMeeting = !state.groupMapMode && state.serviceParticipantsMode && state.serviceParticipantRoster &&
       (state.serviceParticipantRoster.participants || []).some(function (node) {
         return node.is_viewer && serviceCoordinates(node.meeting_point) &&
           serviceCoordinates(node.meeting_point).join(',') === coords.join(',');
       });
-    var duplicateGroup = !state.groupEveningVisible && state.groupData && state.groupData.nodes && state.groupData.nodes.some(function (node, index) {
-      var nodeCoords = serviceCoordinates(node);
-      return node.uuid === state.auth.user_uuid && state.markers[index] && nodeCoords && nodeCoords.join(',') === coords.join(',');
-    });
-    if (duplicateMeeting || duplicateGroup) return;
-    if (state.groupMapMode) coords[1] += 360 * Math.round((state.map.getCenter().lng - coords[1]) / 360);
+    if (duplicateMeeting) return;
+    var pane = state.groupMapMode ? 'profilePoint' : ownPointPane();
+    if (!state.map.getPane(pane)) state.map.createPane(pane).style.zIndex = '626';
     state.serviceOwnMarker = window.L.marker(coords, {
-      pane: ownPointPane(),
-      icon: state.groupMapMode ? participantMarkerIcon(state.serviceOwnPoint, '', true) : window.L.divIcon({ className: 'service-own-point', html: 'вы', iconSize: [20, 20], iconAnchor: [10, 10] }),
+      pane: pane,
+      icon: state.groupMapMode ? participantMarkerIcon(ownPoint, '', true) : window.L.divIcon({ className: 'service-own-point', html: 'вы', iconSize: [20, 20], iconAnchor: [10, 10] }),
       title: state.groupMapMode ? 'Вы' : 'Ваша точка'
     }).addTo(state.map);
     state.serviceOwnMarker.bindPopup(state.groupMapMode ? groupOwnPointPopup : 'Ваша точка');
+    if (datingActive && !state.groupMapInteracted) state.map.panTo(state.serviceOwnMarker.getLatLng());
   }
 
   function setServiceSelectedInfo(selected) {
@@ -2095,6 +2107,7 @@
         var groups = [], anchors = new Map(), assigned = new Map();
         var size = 48;
         points.forEach(function (point, index) {
+          if (viewerUuid && point.uuid === viewerUuid) return;
           var coords = groupCoordinates(point);
           if (!coords) return;
           var key = coords.join(',');
@@ -2117,7 +2130,6 @@
             }
             assigned.set(key, group);
           }
-          if (viewerUuid && point.uuid === viewerUuid) group.index = index;
           group.points.push(point);
           group.indexes.push(index);
         });
@@ -2125,8 +2137,7 @@
       }
       function renderGroupMarker(group) {
         var coords = group.coords;
-        var own = group.points.find(function (point) { return viewerUuid && point.uuid === viewerUuid; });
-        var point = own || group.points[0];
+        var point = group.points[0];
         var name = point.title || point.first_name || 'Участник';
         var count = group.points.length;
         var icon;
@@ -2147,13 +2158,12 @@
             avatars.appendChild(more);
           }
           icon = window.L.divIcon({
-            className: 'service-participant-point group-overlap-point' + (own ? ' is-viewer-own' : ''),
+            className: 'service-participant-point group-overlap-point',
             html: avatars, iconSize: [48, 48], iconAnchor: [24, 24]
           });
-        } else icon = participantMarkerIcon({ first_name: name, photo: point.photo || point.icon }, '', own);
+        } else icon = participantMarkerIcon({ first_name: name, photo: point.photo || point.icon }, '', false);
         var marker = window.L.marker(coords, {
-          pane: own ? ownPointPane() : 'markerPane',
-          title: count > 1 ? 'Участники рядом: ' + count : own ? 'Вы' : name,
+          title: count > 1 ? 'Участники рядом: ' + count : name,
           icon: icon
         });
         if (!state.groupEveningVisible) marker.addTo(state.map);
@@ -2166,8 +2176,7 @@
               renderGroupMarkers();
             }
           });
-        } else if (own) marker.bindPopup(groupOwnPointPopup);
-        else if (point.uuid) {
+        } else if (point.uuid) {
           var markingMeeting = false;
           marker.on('dblclick', async function (event) {
             if (event.originalEvent) window.L.DomEvent.stopPropagation(event.originalEvent);
@@ -2289,7 +2298,7 @@
       if (state.groupEveningVisible) Object.keys(state.markers).forEach(function (key) { state.map.removeLayer(state.markers[key]); });
       var groupFit = $('groupFit');
       state.groupFitAvailable = bounds.length > 0;
-      if (!state.groupEveningVisible) groupFit.hidden = !state.groupFitAvailable;
+      if (!state.groupEveningVisible && !document.body.classList.contains('dating-map-active')) groupFit.hidden = !state.groupFitAvailable;
       function fitGroupBounds() {
         if (state.groupEveningVisible || !bounds.length) return;
         if (bounds.some(function (coords) { return coords[0] !== bounds[0][0] || coords[1] !== bounds[0][1]; })) {
@@ -2300,15 +2309,7 @@
           state.map.setView(bounds[0], 11, { animate: false });
         }
       }
-      groupFit.onclick = function () {
-        if (state.groupEveningVisible && state.fitEveningMap) {
-          state.fitEveningMap();
-          return;
-        }
-        el.groupPeople.click();
-        state.groupMapInteracted = true;
-        fitGroupBounds();
-      };
+      state.fitGroupMap = fitGroupBounds;
       if (fit && !state.groupMapInteracted && !state.mapPointPicker && !document.body.classList.contains('dating-map-active')) fitGroupBounds();
       if (state.map) {
         state.renderGroupMarkers = renderGroupMarkers;
@@ -2472,6 +2473,26 @@
     el.groupEvening.hidden = true;
     var previousMapTab = null;
     var datingVisibleUuids = [];
+    var datingVisiblePoints = [];
+    var groupFit = $('groupFit');
+    groupFit.onclick = function () {
+      if (state.mapPointPicker) return;
+      if (document.body.classList.contains('dating-map-active')) {
+        state.groupMapInteracted = true;
+        var ownPoint = state.serviceOwnMarker && state.serviceOwnMarker.getLatLng();
+        var bounds = ownPoint ? [[ownPoint.lat, ownPoint.lng]].concat(datingVisiblePoints) : datingVisiblePoints;
+        if (bounds.length > 1) state.map.fitBounds(bounds, { padding: [36, 36], animate: false });
+        else if (bounds.length) state.map.panTo(ownPoint || bounds[0]);
+        return;
+      }
+      if (state.groupEveningVisible && state.fitEveningMap) {
+        state.fitEveningMap();
+        return;
+      }
+      el.groupPeople.click();
+      state.groupMapInteracted = true;
+      if (state.fitGroupMap) state.fitGroupMap();
+    };
     function updateDatingTrustLinks() {
       var nodes = state.groupData && state.groupData.nodes || [];
       var links = state.groupData && state.groupData.links || [];
@@ -2493,12 +2514,19 @@
       request: datingRequest,
       openProfilePointPicker: openProfilePointPicker,
       ownPointPopup: groupOwnPointPopup,
+      hostOwnMarker: true,
       saveProfileDetails: saveDatingProfileDetails,
       subscribe: subscribeDating,
       sharedMap: state.map,
       onCancelPoint: function () { (previousMapTab || el.groupPeople).click(); },
-      onVisibleParticipants: function (uuids) {
+      onVisibleParticipants: function (uuids, points = [], ownPoint) {
         datingVisibleUuids = uuids;
+        datingVisiblePoints = points;
+        if (!state.serviceOwnProfile && state.datingOwnPoint !== ownPoint) {
+          state.datingOwnPoint = ownPoint;
+          renderServiceOwnPoint();
+        }
+        groupFit.hidden = !state.serviceOwnMarker && !points.length;
         updateDatingTrustLinks();
       },
       getMapCenter: function () {
@@ -2506,6 +2534,9 @@
       },
       onClose: function (_camera, restoreTab) {
         document.body.classList.remove('dating-map-active');
+        datingVisiblePoints = [];
+        state.datingOwnPoint = null;
+        groupFit.hidden = !state.groupFitAvailable;
         renderServiceOwnPoint();
         el.groupDating.setAttribute('aria-pressed', 'false');
         if (restoreTab) (previousMapTab || el.groupPeople).click();
@@ -2522,10 +2553,10 @@
         Object.keys(state.markers).forEach(function (key) { state.markers[key].addTo(state.map); });
       }
       state.map.closePopup();
-      var ownPoint = serviceCoordinates(state.serviceOwnPoint);
-      if (ownPoint) state.map.panTo(ownPoint);
       document.body.classList.add('dating-map-active');
       renderServiceOwnPoint();
+      groupFit.hidden = !state.serviceOwnMarker;
+      if (state.serviceOwnMarker) state.map.panTo(state.serviceOwnMarker.getLatLng());
       el.groupDating.setAttribute('aria-pressed', 'true');
       dating.open();
     });

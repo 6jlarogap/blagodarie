@@ -122,6 +122,10 @@ test('lobby trust links expose only connections between visible participants', (
       nodes: [{id: 1, uuid: 'self'}, {id: 2, uuid: 'visible'}, {id: 3, uuid: 'hidden'}],
       links: [{source: 1, target: 2}, {source: 1, target: 3}],
     }, markers: {'link-0': layer('line0'), 'arrow-0': layer('arrow0'), 'link-1': layer('line1'), 'arrow-1': layer('arrow1')}},
+    $(id) {
+      assert.equal(id, 'groupFit');
+      return {};
+    },
     window: {datingMap: {attach: value => { options = value; return {}; }}},
     datingRequest() {}, openProfilePointPicker() {}, groupOwnPointPopup() {}, saveDatingProfileDetails() {}, subscribeDating() {}, datingStartParam: '', el: {},
   };

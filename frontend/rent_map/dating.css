@@ -499,8 +499,7 @@ dialog.dating-game-person-dialog:not([open]) {
     color: #142920;
 }
 
-.dating-map-active .service-participant-point,
-.dating-map-active .service-own-point,
+.dating-map-active .service-participant-point:not(.is-viewer-own),
 .dating-map-active .group-trust-line,
 .dating-map-active .group-trust-arrow {
     visibility: hidden;
