@@ -162,6 +162,10 @@ def act(state, actor, data, now, allowed, profile_card):
         target = target_for(people, data.get('person_id'))
         if not person.get('active') or not target or target == actor or not allowed(actor, target):
             raise DatingActionError('Participant unavailable.')
+        if action == 'open':
+            opened = person.setdefault('opened', [])
+            if target not in opened:
+                opened.append(target)
         if action == 'like' and target not in person['liked']:
             person['liked'].append(target)
         if action == 'unlike' and target in person['liked']:
@@ -239,7 +243,8 @@ def view(state, actor, now, allowed):
     ]
     cards = [
         {'person_id': item['lobby_id'], 'gender': item['gender'], 'pseudonym': item['pseudonym'],
-         'age': item['age'], **item['point'], 'liked': key in person['liked']}
+         'age': item['age'], **item['point'], 'liked': key in person['liked'],
+         'opened': key in person.get('opened', [])}
         for key, item in visible
     ] if person.get('active') else []
     pair = current_pair(people, pairs, actor)

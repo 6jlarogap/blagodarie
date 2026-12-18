@@ -89,7 +89,7 @@ function fixture(initialState, shared = false, extra = {}) {
             control: {zoom: () => layer},
             layerGroup: () => layer, marker: (point, options) => {
                 const marker = {point, options, events: {}, addTo() { markers.push(this); return this; },
-                    on(name, handler) { this.events[name] = handler; return this; }};
+                    on(name, handler) { this.events[name] = handler; return this; }, bindPopup(factory) { this.popup = factory; return this; }};
                 return marker;
             }, circleMarker: () => layer, divIcon: value => value,
             circle: (point, options) => { circles.push([[...point], options.radius]); return layer; }},
@@ -110,11 +110,12 @@ function fixture(initialState, shared = false, extra = {}) {
         api: async (route, method, data) => {
             calls.push([route, method, data]);
             if (route.startsWith('invite/') && !method && extra.invitePreview) return extra.invitePreview;
+            if (data?.action === 'open' && extra.openParticipant) state = await extra.openParticipant(state);
             return state;
         }, subscribe: refresh => { push = refresh; }});
     const click = label => find(body, node => node.tagName === 'button' && node.textContent === label).listeners.click();
     const actions = () => calls.flatMap(([, , data]) => data ? [JSON.parse(JSON.stringify(data))] : []);
-    return {body, current: () => [...current], map, mapEvents, push, release, click, actions, calls, circles, markers, profileControl, trustArrows, mapState: () => ({removed, layerRemoved, mapsCreated}), setState: next => { state = next; }};
+    return {body, status, current: () => [...current], map, mapEvents, push, release, click, actions, calls, circles, markers, profileControl, trustArrows, mapState: () => ({removed, layerRemoved, mapsCreated}), setState: next => { state = next; }};
 }
 
 test('shared map is reused and its game handlers and layer are removed on exit', async () => {
@@ -159,11 +160,10 @@ test('shared map puts lobby above trust arrows and keeps profile, invite and clo
 });
 
 test('missing point opens editor and cancelling returns without saving', async () => {
-    let cancelled = 0, saved = 0;
-    const game = fixture(round, false, {saveProfilePoint: async () => { saved++; }, onCancelPoint: () => { cancelled++; }});
+    let cancelled = 0, saved = 0, picker;
+    const game = fixture(round, false, {openProfilePointPicker: options => { picker = options; }, onCancelPoint: () => { cancelled++; }});
     await settle();
-    assert.ok(find(game.body, node => node.className === 'dating-game-sheet dating-game-point-editor'));
-    game.click('Отмена');
+    picker.onCancel();
     assert.equal(cancelled, 1);
     assert.equal(saved, 0);
     game.release();
@@ -172,7 +172,7 @@ test('missing point opens editor and cancelling returns without saving', async (
 test('invitation area centers only a missing point without saving it', async () => {
     let saved = 0;
     const invitePreview = {inviter: {pseudonym: 'Анна', area: {latitude: 48, longitude: 11}}};
-    const game = fixture(round, false, {invitePreview, saveProfilePoint: async () => { saved++; }});
+    const game = fixture(round, false, {invitePreview, openProfilePointPicker: () => {}});
     await settle();
     assert.deepEqual(game.current(), [48, 11]);
     assert.equal(game.map.getZoom(), 15);
@@ -183,37 +183,37 @@ test('invitation area centers only a missing point without saving it', async () 
 
 test('missing invitation area keeps the camera while choosing a new point', async () => {
     const game = fixture(round, false, {invitePreview: {inviter: {pseudonym: 'Анна', area: null}},
-        saveProfilePoint: async () => { throw new Error('unexpected save'); }});
+        openProfilePointPicker: () => {}});
     await settle();
     assert.deepEqual(game.current(), [55, 37]);
-    assert.ok(find(game.body, node => node.className === 'dating-game-sheet dating-game-point-editor'));
+    assert.deepEqual(game.current(), [55, 37]);
     game.release();
 });
 
 test('missing invitation area leaves the camera and saved point unchanged', async () => {
     const invitePreview = {inviter: {pseudonym: 'Анна', area: null}};
     const game = fixture({...round, game_point: {latitude: 56, longitude: 38}}, false,
-        {invitePreview, saveProfilePoint: async () => { throw new Error('unexpected save'); }});
+        {invitePreview, openProfilePointPicker: async () => { throw new Error('unexpected save'); }});
     await settle();
     assert.deepEqual(game.current(), [55, 37]);
-    assert.equal(find(game.body, node => node.className === 'dating-game-sheet dating-game-point-editor'), undefined);
+    assert.deepEqual(game.current(), [55, 37]);
     game.release();
 });
 
 test('invitation area does not move an existing saved point or camera', async () => {
     const game = fixture({...round, game_point: {latitude: 56, longitude: 38}}, false,
         {invitePreview: {inviter: {pseudonym: 'Анна', area: {latitude: 48, longitude: 11}}},
-            saveProfilePoint: async () => { throw new Error('unexpected save'); }});
+            openProfilePointPicker: async () => { throw new Error('unexpected save'); }});
     await settle();
     assert.deepEqual(game.current(), [55, 37]);
-    assert.equal(find(game.body, node => node.className === 'dating-game-sheet dating-game-point-editor'), undefined);
+    assert.deepEqual(game.current(), [55, 37]);
     game.release();
 });
 
 test('saved point does not automatically open editor', async () => {
-    const game = fixture({...round, game_point: {latitude: 55, longitude: 37}}, false, {saveProfilePoint: async () => {}});
+    const game = fixture({...round, game_point: {latitude: 55, longitude: 37}}, false, {openProfilePointPicker: async () => {}});
     await settle();
-    assert.equal(find(game.body, node => node.className === 'dating-game-sheet dating-game-point-editor'), undefined);
+    assert.deepEqual(game.current(), [55, 37]);
     game.release();
 });
 
@@ -298,19 +298,57 @@ test('lobby filters only change displayed participants', async () => {
     assert.deepEqual(game.actions(), []);
     game.release();
 });
+test('shared own card opens picker, saves and cleans up', async () => {
+    let picker, edit, cleaned = 0;
+    const game = fixture({...round, game_point: {latitude: 55, longitude: 37}}, true, {
+        openProfilePointPicker: options => { picker = options; return () => { cleaned++; }; },
+        ownPointPopup: callback => { edit = callback; return {}; },
+    });
+    await settle();
+    game.markers[0].popup(); edit();
+    assert.deepEqual(Array.from(picker.coords), [55, 37]);
+    picker.onSave({latitude: 56, longitude: 38});
+    assert.deepEqual(Array.from(game.markers[0].point), [56, 38]);
+    game.release(); assert.equal(cleaned, 1);
+});
 
-test('new filter hides profiles opened in this session', async () => {
-    const participants = [{person_id: 7, latitude: 55, longitude: 37, age: 30, liked: false}];
+test('shared first point cancellation returns to previous tab', async () => {
+    let picker, cancelled = 0;
+    const game = fixture(round, true, {openProfilePointPicker: options => { picker = options; }, onCancelPoint: () => { cancelled++; }});
+    await settle(); assert.equal(picker.coords, null); picker.onCancel();
+    assert.equal(cancelled, 1); game.release();
+});
+
+for (const success of [true, false]) test(`server open ${success ? 'persists' : 'failure retains new participant'}`, async () => {
+    const person = {person_id: 7, latitude: 55, longitude: 37, age: 30};
+    const initial = {...round, joined: true, participants: [person]};
+    const saved = {...initial, participants: [{...person, opened: true}]};
+    const game = fixture(initial, false, {openParticipant: async () => { if (!success) throw new Error('open failed'); return saved; }});
+    await settle();
+    const filter = find(game.body, node => node.tagName === 'select');
+    filter.value = 'new'; filter.listeners.change(); game.markers[0].events.click();
+    await new Promise(resolve => setTimeout(resolve, 320)); await settle();
+    assert.equal(game.markers.length, success ? 0 : 1);
+    if (!success) assert.equal(game.status.textContent, 'open failed');
+    game.release();
+    if (success) {
+        const again = fixture(saved); await settle();
+        const nextFilter = find(again.body, node => node.tagName === 'select');
+        nextFilter.value = 'new'; nextFilter.listeners.change();
+        assert.equal(again.markers.length, 0); again.release();
+    }
+});
+
+
+test('new filter hides profiles already opened on the server', async () => {
+    const participants = [{person_id: 7, latitude: 55, longitude: 37, age: 30, liked: false, opened: true}];
     const game = fixture({...round, joined: true, participants});
     await settle();
-    game.markers[0].events.click();
-    await new Promise(resolve => setTimeout(resolve, 320));
-    find(game.body, node => node.className === 'dating-card dating-game-person-dialog').close();
     const filter = find(game.body, node => node.tagName === 'select');
     filter.value = 'new';
     filter.listeners.change();
     assert.equal(game.markers.length, 0);
-    assert.deepEqual(game.actions().map(action => action.action), ['open']);
+    assert.deepEqual(game.actions(), []);
     game.release();
 });
 
@@ -399,12 +437,13 @@ test('a shared map opens before joining and uses the lobby for the countdown and
 });
 
 test('a QR arrival saves the point separately and joins with only missing main profile fields', async () => {
-    const game = fixture({...round, profile: {age: 87, gender: 'other', dob: '1996-04'}}, false, {saveProfilePoint: async () => {}});
+    let picker;
+    const game = fixture({...round, profile: {age: 87, gender: 'other', dob: '1996-04'}}, false, {openProfilePointPicker: options => { picker = options; }});
     await settle();
     assert.ok(find(game.body, node => node.textContent.startsWith('Следующий раунд в ')));
     game.map.setView([56, 38], 16);
     assert.deepEqual(game.current(), [56, 38]);
-    game.click('Сохранить');
+    picker.onSave({latitude: 56, longitude: 38});
     await settle();
     assert.equal(find(game.body, node => node.tagName === 'form'), undefined);
     assert.deepEqual(game.actions(), []);

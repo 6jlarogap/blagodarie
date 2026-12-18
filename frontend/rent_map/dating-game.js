@@ -36,7 +36,7 @@
         return new Date(value).toLocaleString('ru-RU', {day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'});
     }
 
-    function mount({body, status, api, getMapCenter, subscribe, invitationToken, invite, saveProfilePoint, saveProfileDetails, sharedMap, onVisibleParticipants, onCancelPoint}) {
+    function mount({body, status, api, getMapCenter, subscribe, invitationToken, invite, openProfilePointPicker, ownPointPopup, saveProfileDetails, sharedMap, onVisibleParticipants, onCancelPoint}) {
         const mapNode = sharedMap ? sharedMap.getContainer() : element('div', '', 'dating-game-map');
         const content = element('section', '', 'dating-game-sheet');
         const trustArrows = sharedMap && document.getElementById('groupTrustArrows');
@@ -70,8 +70,8 @@
         let point;
         let dragPair;
         let selectedPerson;
-        const viewedPeople = new Set();
         let lobbyFilter = 'all', minAge = '', maxAge = '';
+        let closePointPicker;
         let requestedPointEditor = false;
         let personClickTimer;
         let mode;
@@ -357,7 +357,7 @@
 
         function filteredParticipants() {
             return (state.participants || []).filter(person =>
-                (lobbyFilter !== 'new' || !viewedPeople.has(person.person_id)) &&
+                (lobbyFilter !== 'new' || !person.opened) &&
                 (lobbyFilter !== 'liked' || person.liked) &&
                 (!minAge || person.age >= Number(minAge)) && (!maxAge || person.age <= Number(maxAge)));
         }
@@ -376,8 +376,9 @@
                     className: 'dating-game-pin dating-game-own-point',
                     html: element('span', 'Вы'), iconSize: [48, 48],
                 });
-                window.L.marker(coords(point), {icon, title: 'Вы · изменить точку', alt: 'Вы · изменить точку', zIndexOffset: 1000})
-                    .addTo(layers).on('click', openPointEditor);
+                const ownMarker = window.L.marker(coords(point), {icon, title: 'Вы', alt: 'Вы', zIndexOffset: 1000}).addTo(layers);
+                if (ownPointPopup) ownMarker.bindPopup(() => ownPointPopup(openPointEditor));
+                else ownMarker.on('click', openPointEditor);
             }
             if (mode === 'lobby') {
                 for (const person of participants) {
@@ -390,7 +391,6 @@
                         window.clearTimeout(personClickTimer);
                         personClickTimer = window.setTimeout(() => {
                             selectedPerson = person.person_id;
-                            viewedPeople.add(person.person_id);
                             lastRender = undefined;
                             render();
                             lobbyAction('open', {person_id: person.person_id});
@@ -416,51 +416,20 @@
             }
         }
 
-
         function openPointEditor() {
-            if (!map || !saveProfilePoint || wrapper.querySelector('.dating-game-point-editor')) return;
-            const editor = element('section', '', 'dating-game-sheet dating-game-point-editor');
-            editor.setAttribute('aria-label', 'Моя точка на карте');
-            const feedback = element('p');
-            feedback.setAttribute('role', 'status');
-            const close = () => {
-                editor.remove();
-                content.hidden = false;
-                if (trustArrows) lobbyButton.hidden = mode === 'pair';
-                marker.textContent = mode === 'pair' && ['place', 'time'].includes(state.pair.stage) ? pairSigns[state.pair.my_symbol] : '';
-            };
-            const save = button('Сохранить', async () => {
-                const next = centerPoint();
-                save.disabled = true;
-                cancel.disabled = true;
-                try {
-                    await saveProfilePoint(next);
+            if (!openProfilePointPicker) return;
+            if (lobby.open) lobby.close();
+            if (!validPoint(point) && validPoint(invitationDetails?.inviter?.area)) map.setView(coords(invitationDetails.inviter.area), 15, {animate: false});
+            closePointPicker = openProfilePointPicker({
+                coords: validPoint(point) ? coords(point) : null,
+                onSave(next) {
                     if (!active) return;
                     state.game_point = next;
                     point = next;
                     drawMarkers();
-                    close();
-                } catch {
-                    feedback.textContent = 'Не удалось сохранить точку. Попробуйте ещё раз.';
-                    save.disabled = false;
-                    cancel.disabled = false;
-                }
-            });
-            const cancel = button('Отмена', () => {
-                close();
-                if (!validPoint(point)) onCancelPoint?.();
-            });
-            editor.append(element('p', 'Передвиньте карту, чтобы метка оказалась над вашей точкой.'), feedback, save, cancel);
-            if (trustArrows) {
-                if (lobby.open) lobby.close();
-                lobbyButton.hidden = true;
-            }
-            content.hidden = true;
-            wrapper.append(editor);
-            marker.textContent = '📍';
-            if (validPoint(point)) map.setView(coords(point), map.getZoom?.() ?? 16, {animate: false});
-            else if (validPoint(invitationDetails?.inviter?.area)) map.setView(coords(invitationDetails.inviter.area), 15, {animate: false});
-            cancel.focus();
+                },
+                onCancel() { if (active && !validPoint(point)) onCancelPoint?.(); },
+            }) || closePointPicker;
         }
         function safetyButtons(section, send) {
             section.append(button('Заблокировать', () => {
@@ -681,7 +650,7 @@
             if (mode === 'profile') {
                 renderProfile(result);
                 updateRoundLabel();
-                if (!validPoint(point) && !requestedPointEditor && saveProfilePoint) {
+                if (!validPoint(point) && !requestedPointEditor && openProfilePointPicker) {
                     requestedPointEditor = true;
                     Promise.resolve(previewInvite).then(() => {
                         if (active && mode === 'profile' && !validPoint(point)) openPointEditor();
@@ -705,6 +674,7 @@
         }, 200);
         return () => {
             active = false;
+            closePointPicker?.();
             if (trustArrows) lobbyButton.remove();
             body.replaceChildren();
             unsubscribe?.();

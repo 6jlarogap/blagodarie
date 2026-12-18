@@ -206,6 +206,7 @@
       el.panel.hidden = true;
       el.pin.hidden = true;
       if (config.onClose) config.onClose(picker);
+      if (restore && picker.options.onCancel) picker.options.onCancel();
     }
 
     async function write(remove, latlng) {

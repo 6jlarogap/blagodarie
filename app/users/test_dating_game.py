@@ -45,6 +45,27 @@ class DatingGameTest(TestCase):
             {'age': 28, 'gender': 'female' if actor == '1' else 'male', 'pseudonym': actor},
         )
 
+    def test_opens_are_directed_and_survive_rejoining_and_rounds(self):
+        for actor in ('1', '2'):
+            self.act(actor, 'join', **self.point)
+        target = self.view('1')['participants'][0]['person_id']
+        self.act('1', 'like', person_id=target)
+        self.assertFalse(self.view('1')['participants'][0]['opened'])
+        self.act('1', 'open', person_id=target)
+        self.act('1', 'open', person_id=target)
+        self.assertEqual(self.state['people']['1']['opened'], ['2'])
+        self.assertFalse(self.view('2')['participants'][0]['opened'])
+        self.act('1', 'leave')
+        self.act('1', 'join', **self.point)
+        self.assertTrue(self.view('1')['participants'][0]['opened'])
+        for elapsed in (timedelta(minutes=5), timedelta(days=1)):
+            self.now += elapsed
+            self.advance()
+            for actor in ('1', '2'):
+                self.act(actor, 'join', **self.point)
+            self.assertTrue(self.view('1')['participants'][0]['opened'])
+            self.assertFalse(self.view('2')['participants'][0]['opened'])
+
     def test_likes_survive_leaving_and_rounds_and_require_mutuality(self):
         for actor in ('1', '2'):
             self.act(actor, 'join', **self.point)
@@ -266,6 +287,16 @@ class DatingGameAPITest(DjangoTestCase):
             user, 'join', round_closes_at=closes_at, latitude=52.52, longitude=13.405,
             dob='2001-12-13', gender='female' if user == self.first else 'male',
         )
+
+    def test_open_for_one_viewer_persists_across_requests(self):
+        closes_at = self.read(self.first)['round_closes_at']
+        self.join(self.first, closes_at)
+        self.join(self.second, closes_at)
+        target = self.read(self.first)['participants'][0]['person_id']
+        self.assertFalse(self.read(self.first)['participants'][0]['opened'])
+        self.post(self.first, 'open', round_closes_at=closes_at, person_id=target)
+        self.assertTrue(self.read(self.first)['participants'][0]['opened'])
+        self.assertFalse(self.read(self.second)['participants'][0]['opened'])
 
     def test_completed_age_and_gender_follow_main_profile_edits(self):
         from app.models import UnclearDate

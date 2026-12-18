@@ -123,7 +123,7 @@ test('lobby trust links expose only connections between visible participants', (
       links: [{source: 1, target: 2}, {source: 1, target: 3}],
     }, markers: {'link-0': layer('line0'), 'arrow-0': layer('arrow0'), 'link-1': layer('line1'), 'arrow-1': layer('arrow1')}},
     window: {datingMap: {attach: value => { options = value; return {}; }}},
-    datingRequest() {}, saveDatingProfilePoint() {}, saveDatingProfileDetails() {}, subscribeDating() {}, datingStartParam: '', el: {},
+    datingRequest() {}, openProfilePointPicker() {}, groupOwnPointPopup() {}, saveDatingProfileDetails() {}, subscribeDating() {}, datingStartParam: '', el: {},
   };
   vm.runInNewContext(section('var previousMapTab = null;', "    el.groupDating.addEventListener('click'"), context);
   options.onVisibleParticipants(['visible']);

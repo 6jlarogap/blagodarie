@@ -524,3 +524,8 @@ dialog.dating-game-person-dialog:not([open]) {
 .dating-map-active .dating-panel .dating-status {
     pointer-events: auto;
 }
+
+body.dating-map-active.map-point-picking .dating-panel,
+body.dating-map-active.map-point-picking .dating-game-lobby-control {
+    display: none;
+}

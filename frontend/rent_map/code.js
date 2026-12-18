@@ -1123,12 +1123,16 @@
   function closeMapPointPicker(restore) { mapPointPicker().close(restore); }
   function writeMapPoint(remove) { return mapPointPicker().write(remove); }
 
-  function openProfilePointPicker() {
+  function openProfilePointPicker(options) {
+    options = options || {};
+    if (options.onSave && state.mapPointPicker) return;
     if (!state.map || !state.auth || !state.auth.auth_token || !state.auth.user_uuid || state.serviceWriteDenied) return;
-    var coords = serviceCoordinates(state.serviceOwnPoint);
+    var coords = options.coords || serviceCoordinates(state.serviceOwnPoint);
+    if (options.onSave) state.map.closePopup();
     openMapPointPicker({
-      coords: coords, remove: Boolean(coords), personalPoint: true, keepCenter: true,
-      required: state.groupMapMode && !coords, requiredAfterRemove: state.groupMapMode,
+      coords: coords, remove: options.onSave ? false : Boolean(coords), personalPoint: true, keepCenter: options.onSave ? !coords : true,
+      onCancel: options.onCancel,
+      required: !options.onSave && state.groupMapMode && !coords, requiredAfterRemove: state.groupMapMode,
       info: state.groupMapMode ? 'Ваша точка будет видна другим участникам.' : '',
       write: async function (remove, point) {
         var response = await serviceAuthRequest('/api/profile', { method: 'PUT', json: Object.assign({ uuid: state.auth.user_uuid }, remove ? { latitude: null, longitude: null } : point) });
@@ -1145,7 +1149,6 @@
         if (!response.ok) throw new Error('write failed');
         if (state.groupScope) {
           state.groupRequestId = (state.groupRequestId || 0) + 1;
-          if (state.groupEveningVisible) el.groupPeople.click();
         }
         if (state.groupData && state.groupData.nodes) {
           var index = state.groupData.nodes.findIndex(function (node) { return node.uuid === state.auth.user_uuid; });
@@ -1165,7 +1168,7 @@
         state.serviceOwnPoint = remove ? null : Object.assign({}, state.serviceOwnProfile, point);
         el.profilePointEdit.hidden = Boolean(state.serviceOwnPoint) || !state.auth || !state.auth.auth_token;
         el.profilePointShow.hidden = !state.serviceOwnPoint;
-        if (!state.groupScope || remove) renderServiceOwnPoint();
+        if (!state.groupScope || remove || state.groupEveningVisible) renderServiceOwnPoint();
         if (state.groupMapMode) {
           el.profilePointMenu.hidden = !state.serviceOwnPoint;
           if (remove) {
@@ -1189,12 +1192,15 @@
           setText(el.serviceOwnPointInfo, state.serviceOwnPoint ? 'Точка сохранена' : 'Ваша точка ещё не указана.');
           updateServiceUrl();
         }
+        if (options.onSave) options.onSave(point);
       },
       refresh: state.groupScope ? function () {
         renderServiceOwnPoint();
-        return loadGroupPoints(false);
+        if (!state.groupEveningVisible && !document.body.classList.contains('dating-map-active')) return loadGroupPoints(false);
       } : null
     });
+    var picker = state.mapPointPicker;
+    return function () { if (state.mapPointPicker === picker) closeMapPointPicker(false); };
   }
 
   function bindProfilePointControls() {
@@ -1242,6 +1248,7 @@
   function renderServiceOwnPoint() {
     if (state.serviceOwnMarker && state.map) state.map.removeLayer(state.serviceOwnMarker);
     state.serviceOwnMarker = null;
+    if (document.body.classList.contains('dating-map-active')) return;
     var coords = serviceCoordinates(state.serviceOwnPoint);
     if (!coords || !state.map) return;
     var duplicateMeeting = state.serviceParticipantsMode && state.serviceParticipantRoster &&
@@ -1357,13 +1364,19 @@
     popup.addEventListener('lostpointercapture', finish);
   }
 
-  function groupOwnPointPopup() {
+  function groupOwnPointPopup(editPoint) {
     var card = document.createElement('div');
     card.className = 'group-profile-card';
+    var profile = state.serviceOwnProfile || state.serviceOwnPoint || {};
+    var avatar = participantAvatar({ first_name: profile.first_name || profile.title, photo: profile.photo || profile.icon });
+    avatar.classList.add('group-profile-avatar');
+    var name = document.createElement('strong');
+    name.textContent = profile.first_name || profile.title || 'Вы';
+    card.append(avatar, name);
     var edit = document.createElement('button');
     edit.type = 'button';
     edit.textContent = 'Изменить мою точку';
-    edit.addEventListener('click', openProfilePointPicker);
+    edit.addEventListener('click', typeof editPoint === 'function' ? editPoint : openProfilePointPicker);
     card.appendChild(edit);
     return card;
   }
@@ -2478,7 +2491,8 @@
     var dating = window.datingMap.attach({
       startParam: datingStartParam,
       request: datingRequest,
-      saveProfilePoint: saveDatingProfilePoint,
+      openProfilePointPicker: openProfilePointPicker,
+      ownPointPopup: groupOwnPointPopup,
       saveProfileDetails: saveDatingProfileDetails,
       subscribe: subscribeDating,
       sharedMap: state.map,
@@ -2492,6 +2506,7 @@
       },
       onClose: function (_camera, restoreTab) {
         document.body.classList.remove('dating-map-active');
+        renderServiceOwnPoint();
         el.groupDating.setAttribute('aria-pressed', 'false');
         if (restoreTab) (previousMapTab || el.groupPeople).click();
       }
@@ -2510,6 +2525,7 @@
       var ownPoint = serviceCoordinates(state.serviceOwnPoint);
       if (ownPoint) state.map.panTo(ownPoint);
       document.body.classList.add('dating-map-active');
+      renderServiceOwnPoint();
       el.groupDating.setAttribute('aria-pressed', 'true');
       dating.open();
     });
@@ -3922,7 +3938,6 @@
       var standaloneDating = window.datingMap.attach({
         startParam: datingParam,
         standalone: true,
-          saveProfilePoint: saveDatingProfilePoint,
         subscribe: function (refresh) { return subscribeDating(refresh, authPromise); },
         request: async function (path, options) {
           state.auth = await authPromise;
