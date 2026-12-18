@@ -40,7 +40,7 @@
         const mapNode = sharedMap ? sharedMap.getContainer() : element('div', '', 'dating-game-map');
         const content = element('section', '', 'dating-game-sheet');
         const marker = element('div', '', 'dating-game-crosshair');
-        const entranceHint = element('p', 'После входа возраст, пол и примерную точку увидят участники лобби. Найдите место на карте или нажмите «Мой район», затем сохраните точку. Только «Пойти» вводит в лобби.');
+        const entranceHint = element('p', 'Нажмите Пойти, отметьте симпатии - получите приглашение!');
         marker.setAttribute('aria-hidden', 'true');
         const wrapper = element('div', '', 'dating-game');
         if (sharedMap) wrapper.classList.add('dating-game-shared');
@@ -143,23 +143,6 @@
             pairAction('position', centerPoint(), pairId);
         }
 
-        function locate() {
-            const showFailure = () => {
-                if (!active) return;
-                const container = marker.parentElement;
-                container.querySelector('.dating-game-location-toast')?.remove();
-                const toast = element('div', '', 'dating-game-location-toast');
-                const message = element('p', 'Не удалось определить район. Найдите его на карте.');
-                message.setAttribute('role', 'status');
-                toast.append(message, button('Закрыть', () => toast.remove()));
-                container.append(toast);
-                window.setTimeout(() => toast.remove(), 6000);
-            };
-            if (!map || !navigator.geolocation) { showFailure(); return; }
-            navigator.geolocation.getCurrentPosition(({coords: location}) => {
-                if (active && !dragPair) map.setView([location.latitude, location.longitude], 16, {animate: false});
-            }, showFailure, {enableHighAccuracy: false, timeout: 8000, maximumAge: 60000});
-        }
         function applyState(next) {
             if (!active) return;
             const initial = !state;
@@ -228,8 +211,12 @@
                 if (mutationCount || !validPoint(point)) return;
                 openProfileForm(profileForm, join, true);
             });
-            const visibility = element('p', profileVisibility);
-            profileForm.append(roundLabel, entranceHint, visibility, join);
+            if (onCancelPoint) {
+                const dismiss = button('×', onCancelPoint);
+                dismiss.setAttribute('aria-label', 'Закрыть вход в игру');
+                profileForm.append(dismiss);
+            }
+            profileForm.append(roundLabel, entranceHint, join);
             content.append(profileForm);
         }
 
@@ -299,6 +286,11 @@
             const save = button(joining ? 'Сохранить и войти' : 'Сохранить', () => {});
             save.type = 'submit';
             const cancel = button('Отмена', () => { if (!save.disabled && (!joining || !mutationCount)) close(); });
+            if (joining) {
+                const dismiss = button('×', () => { if (!save.disabled && !mutationCount) close(); });
+                dismiss.setAttribute('aria-label', 'Закрыть вход в игру');
+                form.append(dismiss);
+            }
             form.append(feedback, save, cancel);
             form.addEventListener('submit', async event => {
                 event.preventDefault();
@@ -415,7 +407,6 @@
             feedback.setAttribute('role', 'status');
             const close = () => {
                 editor.remove();
-                if (mode === 'profile' && profileForm) profileForm.append(entranceHint);
                 content.hidden = false;
                 marker.textContent = mode === 'pair' && ['place', 'time'].includes(state.pair.stage) ? pairSigns[state.pair.my_symbol] : '';
             };
@@ -440,9 +431,7 @@
                 close();
                 if (!validPoint(point)) onCancelPoint?.();
             });
-            if (mode === 'profile') editor.append(entranceHint);
-            else editor.append(element('p', 'Передвиньте карту, чтобы метка оказалась над вашей точкой.'));
-            editor.append(feedback, button('Мой район', locate), save, cancel);
+            editor.append(element('p', 'Передвиньте карту, чтобы метка оказалась над вашей точкой.'), feedback, save, cancel);
             content.hidden = true;
             wrapper.append(editor);
             marker.textContent = '📍';
@@ -490,7 +479,9 @@
             filter.addEventListener('change', changeFilter);
             ageFrom.addEventListener('change', changeFilter);
             ageTo.addEventListener('change', changeFilter);
-            lobby.append(element('h3', 'Лобби'), element('p', 'До ' + timeLabel(state.round_closes_at)),
+            const dismiss = button('×', () => lobby.close());
+            dismiss.setAttribute('aria-label', 'Закрыть лобби');
+            lobby.append(dismiss, element('h3', 'Лобби'), element('p', 'До ' + timeLabel(state.round_closes_at)),
                 field('Показывать', filter), field('Возраст от', ageFrom), field('Возраст до', ageTo),
                 element('p', participants.length ? 'Откройте карточку участника на карте.' : 'Пока нет других участников.'),
                 button('Выйти из лобби', () => lobbyAction('leave')),
@@ -628,7 +619,6 @@
             lastRender = renderKey;
             clockLabel = undefined;
             content.replaceChildren();
-            content.append(button('Мой район', locate));
             if (saveProfileDetails) {
                 const editProfile = button('Мой профиль', () => openProfileForm(wrapper, editProfile, false));
                 content.append(editProfile);
@@ -681,6 +671,7 @@
         }, 200);
         return () => {
             active = false;
+            body.replaceChildren();
             unsubscribe?.();
             resizeObserver?.disconnect();
             window.clearInterval(fallback);

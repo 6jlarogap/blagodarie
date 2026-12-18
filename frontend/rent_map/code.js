@@ -2296,7 +2296,7 @@
         state.groupMapInteracted = true;
         fitGroupBounds();
       };
-      if (fit && !state.groupMapInteracted && !state.mapPointPicker) fitGroupBounds();
+      if (fit && !state.groupMapInteracted && !state.mapPointPicker && !document.body.classList.contains('dating-map-active')) fitGroupBounds();
       if (state.map) {
         state.renderGroupMarkers = renderGroupMarkers;
         renderGroupMarkers();
@@ -2507,6 +2507,8 @@
         Object.keys(state.markers).forEach(function (key) { state.markers[key].addTo(state.map); });
       }
       state.map.closePopup();
+      var ownPoint = serviceCoordinates(state.serviceOwnPoint);
+      if (ownPoint) state.map.panTo(ownPoint);
       document.body.classList.add('dating-map-active');
       el.groupDating.setAttribute('aria-pressed', 'true');
       dating.open();
@@ -3460,6 +3462,7 @@
     }
     async function openEvening(showOffers) {
       if (state.mapPointPicker || (showOffers === true && !offerGroupChat())) return;
+      var fromPeople = el.groupPeople.getAttribute('aria-pressed') === 'true';
       leaveEvening();
       closeGroupMenu();
       state.serviceMarkers.forEach(function (marker) { state.map.removeLayer(marker); });
@@ -3468,7 +3471,7 @@
       eveningActive = true;
       groupOffersActive = showOffers === true;
       state.groupEveningVisible = true;
-      eveningFitDone = true;
+      eveningFitDone = !fromPeople || groupOffersActive;
       el.groupMapFilters.hidden = true;
       el.profilePointEdit.hidden = Boolean(state.serviceOwnPoint) || !state.auth || !state.auth.auth_token;
       renderServiceOwnPoint();
@@ -3758,6 +3761,10 @@
       if (!state.profilePointMenuOpen) el.profilePointButton.click();
     }
     var profileLoaded = await profilePromise;
+    if (datingStartParam && !state.groupMapInteracted && el.groupDating.getAttribute('aria-pressed') === 'true') {
+      var datingOwnPoint = serviceCoordinates(state.serviceOwnPoint);
+      if (datingOwnPoint) state.map.panTo(datingOwnPoint);
+    }
     if (!datingStartParam && sharedEveningEvent && state.auth && state.auth.auth_token) {
       if (profileLoaded && state.serviceOwnPoint) await loadGroupPoints(true);
       el.groupLoadProgress.hidden = true;

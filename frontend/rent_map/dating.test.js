@@ -95,11 +95,14 @@ test('opening a personal invitation gives the same token to the game', () => {
 
 test('closing the panel distinguishes going back from choosing another map tab', () => {
     const restored = [];
-    const { dating, releases } = mount(() => {}, '', (_camera, restoreTab) => restored.push(restoreTab));
+    const { dating, body, releases } = mount(() => {}, '', (_camera, restoreTab) => restored.push(restoreTab));
+    const panel = body.children.find(child => child.className === 'dating-panel');
     dating.open();
+    assert.equal(panel.hidden, false);
     dating.close();
     dating.open();
     dating.close(false);
+    assert.equal(panel.hidden, true);
     assert.deepEqual(restored, [true, false]);
     assert.equal(releases(), 2);
 });

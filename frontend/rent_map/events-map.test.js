@@ -12,6 +12,26 @@ function section(start, end) {
   return source.slice(offset, limit);
 }
 
+test('switching from people to events fits the first set of event bounds', async () => {
+  const pressed = { getAttribute: () => 'true', setAttribute() {} };
+  const bounds = [[55, 37], [56, 38]];
+  const fitted = [];
+  const context = {
+    state: { auth: { auth_token: 'token' }, serviceMarkers: [], markers: {},
+      map: { fitBounds: value => fitted.push(value) } },
+    el: { groupPeople: pressed, groupEvening: pressed, groupMapFilters: {}, profilePointEdit: {} },
+    $: () => ({}), leaveEvening() {}, closeGroupMenu() {}, renderServiceOwnPoint() {},
+    eveningControls() {}, setMapStatus() {},
+    eveningActive: false, groupOffersActive: false, eveningFitDone: true, eveningBounds: [],
+  };
+  vm.runInNewContext(section('function fitEveningBounds(', 'function eveningPointIcon('), context);
+  context.chooseEveningChat = () => context.fitEveningBounds(bounds);
+  await vm.runInNewContext(
+    section('async function openEvening(', "el.groupEvening.addEventListener('click', openEvening);") +
+      'openEvening();', context);
+  assert.deepEqual(fitted, [bounds]);
+});
+
 function goHarness({ zoom = 8, ownPoint = [0, 0], bounds = [0, 1] } = {}) {
   let click;
   const fits = [];
@@ -103,7 +123,7 @@ test('lobby trust links expose only connections between visible participants', (
       links: [{source: 1, target: 2}, {source: 1, target: 3}],
     }, markers: {'link-0': layer('line0'), 'arrow-0': layer('arrow0'), 'link-1': layer('line1'), 'arrow-1': layer('arrow1')}},
     window: {datingMap: {attach: value => { options = value; return {}; }}},
-    datingRequest() {}, saveDatingProfilePoint() {}, subscribeDating() {}, datingStartParam: '', el: {},
+    datingRequest() {}, saveDatingProfilePoint() {}, saveDatingProfileDetails() {}, subscribeDating() {}, datingStartParam: '', el: {},
   };
   vm.runInNewContext(section('var previousMapTab = null;', "    el.groupDating.addEventListener('click'"), context);
   options.onVisibleParticipants(['visible']);

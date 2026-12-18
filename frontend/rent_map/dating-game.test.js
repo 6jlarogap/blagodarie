@@ -186,7 +186,7 @@ test('a complete main profile joins directly from the map showing only the saved
     await settle();
     assert.equal(game.markers.length, 1);
     assert.equal(find(game.body, node => node.tagName === 'form'), undefined);
-    assert.ok(find(game.body, node => node.textContent.startsWith('Другие участники увидят ваш пол, дату рождения')));
+    assert.ok(find(game.body, node => node.textContent === 'Нажмите Пойти, отметьте симпатии - получите приглашение!'));
     game.click('Пойти');
     await settle();
     assert.equal(find(game.body, node => node.tagName === 'form'), undefined);
@@ -309,7 +309,7 @@ test('a QR arrival saves the point separately and joins with only missing main p
     const game = fixture({...round, profile: {age: 87, gender: 'other', dob: '1996-04'}}, false, {saveProfilePoint: async () => {}});
     await settle();
     assert.ok(find(game.body, node => node.textContent.startsWith('Следующий раунд в ')));
-    game.click('Мой район');
+    game.map.setView([56, 38], 16);
     assert.deepEqual(game.current(), [56, 38]);
     game.click('Сохранить');
     await settle();
@@ -317,9 +317,9 @@ test('a QR arrival saves the point separately and joins with only missing main p
     assert.deepEqual(game.actions(), []);
     assert.equal(game.calls.some(([, method]) => method === 'POST'), false);
 
+    assert.ok(find(game.body, node => node.textContent === 'Нажмите Пойти, отметьте симпатии - получите приглашение!'));
     game.click('Пойти');
-    assert.ok(find(game.body, node => node.textContent.startsWith('Другие участники увидят ваш пол, дату рождения')));
-    game.click('Отмена');
+    game.click('×');
     assert.equal(find(game.body, node => node.tagName === 'form'), undefined);
     assert.deepEqual(game.actions(), []);
 
@@ -365,7 +365,6 @@ test('a live update opens pair controls and only manual panning sends position',
     await settle();
     game.setState({...round, pair: {id: 42, stage: 'place', my_symbol: 'yin'}});
     await game.push();
-    game.click('Мой район');
     assert.deepEqual(game.actions(), []);
     game.mapEvents.dragstart();
     game.map.setView([57, 39]);

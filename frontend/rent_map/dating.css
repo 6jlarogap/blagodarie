@@ -296,8 +296,8 @@ body.dating-standalone {
 .dating-legend-partner::marker {
     color: #7b458e;
 }
-.dating-panel:has(.dating-game),
-.dating-standalone .dating-panel:has(.dating-game) {
+.dating-panel:not([hidden]):has(.dating-game),
+.dating-standalone .dating-panel:not([hidden]):has(.dating-game) {
     position: fixed;
     inset: 0;
     width: auto;

@@ -1342,6 +1342,12 @@ h2 {
 .map-point-picking #meetupActions,
 .group-map-mode:has(#groupSphere:not([hidden])) #meetupActions { display: none; }
 #meetupAdd { font-size: 24px; }
+.events-map-active #meetupActions {
+  bottom: calc(28px + max(env(safe-area-inset-bottom, 0px), var(--tg-safe-area-inset-bottom, 0px) + var(--tg-content-safe-area-inset-bottom, 0px)));
+  right: calc(12px + max(env(safe-area-inset-right, 0px), var(--tg-safe-area-inset-right, 0px) + var(--tg-content-safe-area-inset-right, 0px)));
+  flex-direction: column;
+  align-items: flex-end;
+}
 #meetupResult {
   position: fixed;
   z-index: 840;
