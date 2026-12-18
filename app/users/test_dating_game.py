@@ -9,7 +9,7 @@ from rest_framework.test import APIClient
 
 from . import dating_game as game
 from .dating_round import DatingActionError
-from .models import DatingInvitationAcceptance, Profile
+from .models import DatingInvitationAcceptance, Oauth, Profile
 
 
 class DatingGameTest(TestCase):
@@ -44,6 +44,31 @@ class DatingGameTest(TestCase):
             }, self.now, self.allowed,
             {'age': 28, 'gender': 'female' if actor == '1' else 'male', 'pseudonym': actor},
         )
+
+    def test_likes_survive_leaving_and_rounds_and_require_mutuality(self):
+        for actor in ('1', '2'):
+            self.act(actor, 'join', **self.point)
+        self.act('1', 'like', person_id=self.view('1')['participants'][0]['person_id'])
+        self.act('2', 'leave')
+        self.act('2', 'join', **self.point)
+        self.assertTrue(self.view('1')['participants'][0]['liked'])
+        self.state['people']['2']['expanded'] = True
+        self.now += timedelta(minutes=5)
+        self.advance()
+        self.assertIsNone(self.view('1')['pair'])
+        for actor in ('1', '2'):
+            self.act(actor, 'join', **self.point)
+        self.assertTrue(self.view('1')['participants'][0]['liked'])
+        self.act('2', 'like', person_id=self.view('2')['participants'][0]['person_id'])
+        self.act('1', 'leave')
+        self.act('1', 'join', **self.point)
+        self.assertTrue(self.view('1')['participants'][0]['liked'])
+        self.assertTrue(self.view('2')['participants'][0]['liked'])
+        self.now += timedelta(minutes=5)
+        self.advance()
+        self.assertIsNotNone(self.view('1')['pair'])
+        self.assertEqual(self.state['people']['1']['liked'], ['2'])
+        self.assertEqual(self.state['people']['2']['liked'], ['1'])
 
     def test_ninth_participant_can_join(self):
         for actor in map(str, range(1, 10)):
@@ -273,6 +298,35 @@ class DatingGameAPITest(DjangoTestCase):
         self.post(self.first, 'join', status=400, round_closes_at=closes_at,
                   latitude=52.52, longitude=13.405)
 
+    def test_failed_first_entry_notification_logs_without_personal_data(self):
+        from .dating_game_api import notify_first_entry
+        with patch('users.dating_game_api.TelegramApiMixin.send_to_telegram', return_value=False):
+            with self.assertLogs('users.dating_game_api', level='WARNING') as logs:
+                notify_first_entry(self.first)
+        self.assertEqual(logs.output, ['WARNING:users.dating_game_api:First lobby entry notification could not be delivered'])
+
+    def test_links_only_for_visible_joined_participants_and_age_is_self_reported(self):
+        Oauth.objects.create(user=self.second, provider=Oauth.PROVIDER_TELEGRAM, uid='123456', username='second_telegram')
+        closes_at = self.read(self.first)['round_closes_at']
+        self.join(self.second, closes_at)
+        self.assertEqual(self.read(self.observer)['participants'], [])
+        self.post(self.first, 'join', round_closes_at=closes_at, latitude=52.52, longitude=13.405,
+                  age=17, gender='female')
+        card = self.read(self.first)['participants'][0]
+        self.assertEqual(card['telegram_profile_url'], 'https://t.me/second_telegram')
+        self.assertIn('bot_profile_url', card)
+        self.assertEqual(card['profile_uuid'], str(self.second.profile.uuid))
+        Oauth.objects.create(user=self.observer, provider=Oauth.PROVIDER_TELEGRAM, uid='654321', username='observer_telegram')
+        self.join(self.observer, closes_at)
+        cards = {item['telegram_profile_url']: item for item in self.read(self.first)['participants']}
+        self.assertEqual(set(cards), {'https://t.me/second_telegram', 'https://t.me/observer_telegram'})
+        self.post(self.first, 'block', round_closes_at=closes_at,
+                  person_id=cards['https://t.me/observer_telegram']['person_id'])
+        self.assertEqual(self.read(self.first)['participants'][0]['telegram_profile_url'],
+                         'https://t.me/second_telegram')
+        self.post(self.second, 'leave', round_closes_at=closes_at)
+        self.assertEqual(self.read(self.first)['participants'], [])
+
     def test_profile_point_updates_and_removal_leave_the_lobby(self):
         closes_at = self.read(self.first)['round_closes_at']
         self.join(self.first, closes_at)
@@ -322,11 +376,29 @@ class DatingGameAPITest(DjangoTestCase):
         self.assertIsNone(initial['profile']['gender'])
         entry = dict(round_closes_at=initial['round_closes_at'], latitude=52.52, longitude=13.405,
                      age=25, adult_confirmed=True)
+        self.post(self.first, 'join', status=400, round_closes_at=initial['round_closes_at'], age=25, gender='male')
         self.post(self.first, 'join', status=400, **entry)
         self.post(self.first, 'join', status=400, gender='other', **entry)
         joined = self.post(self.first, 'join', gender='male', **entry)
         self.assertEqual(joined['profile']['gender'], 'male')
         self.post(self.first, 'report', status=400, round_closes_at=initial['round_closes_at'])
+
+    def test_invitation_area_requires_visible_point_and_never_returns_exact_coordinates(self):
+        self.client.force_authenticate(self.first)
+        invitation = self.client.post(self.base + 'invite/', {'current_lobby': True}, format='json')
+        url = self.base + f"invite/{invitation.data['start_param']}/"
+        self.client.force_authenticate(self.second)
+        self.assertIsNone(self.client.get(url).data['inviter']['area'])
+        self.first.profile.put_geodata(52.521234, 13.406789)
+        preview = self.client.get(url)
+        self.assertEqual(preview.status_code, 200)
+        self.assertEqual(preview.data['inviter']['area'], {'latitude': 52.525, 'longitude': 13.425})
+        self.first.profile.put_geodata(52.525, 13.425)
+        self.assertIsNone(self.client.get(url).data['inviter']['area'])
+        from contact.models import CurrentState
+        CurrentState.objects.create(user_from=self.second, user_to=self.first,
+                                    attitude=CurrentState.MISTRUST, is_reverse=False)
+        self.assertEqual(self.client.get(url).status_code, 404)
 
     def test_current_invitation_crosses_midnight_and_attributes_join(self):
         self.client.force_authenticate(self.first)
@@ -346,7 +418,14 @@ class DatingGameAPITest(DjangoTestCase):
         record = DatingInvitationAcceptance.objects.get(recipient=self.second.profile)
         self.assertIsNone(record.date)
         self.assertIsNone(record.joined_at)
-        self.join(self.second, self.read(self.second)['round_closes_at'])
+        closes_at = self.read(self.second)['round_closes_at']
+        with patch('users.dating_game_api.TelegramApiMixin.send_to_telegram') as send:
+            with self.captureOnCommitCallbacks(execute=True):
+                self.join(self.second, closes_at)
+                self.post(self.second, 'leave', round_closes_at=closes_at)
+                self.join(self.second, closes_at)
+            send.assert_called_once()
+            self.assertEqual(send.call_args.kwargs['user'], self.first)
         record.refresh_from_db()
         self.assertIsNotNone(record.joined_at)
         self.client.force_authenticate(self.first)
@@ -357,3 +436,9 @@ class DatingGameAPITest(DjangoTestCase):
         self.assertEqual(self.client.get(preview).status_code, 404)
         accepted = self.client.post(self.base + f"invite/{reissued.data['start_param']}/", {}, format='json')
         self.assertEqual(accepted.status_code, 200, accepted.data)
+        with patch('users.dating_game_api.TelegramApiMixin.send_to_telegram') as send:
+            with self.captureOnCommitCallbacks(execute=True):
+                self.join(self.second, closes_at)
+            send.assert_not_called()
+        self.assertEqual(DatingInvitationAcceptance.objects.filter(recipient=self.second.profile,
+                                                                   joined_at__isnull=False).count(), 1)

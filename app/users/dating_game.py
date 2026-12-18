@@ -77,10 +77,7 @@ def update_earliest(pair, now):
 
 
 def leave_lobby(people, actor):
-    people[actor].update(active=False, liked=[])
-    for other in people.values():
-        if actor in other['liked']:
-            other['liked'].remove(actor)
+    people[actor]['active'] = False
 
 
 def advance(state, now, allowed, actor=None):
@@ -91,14 +88,15 @@ def advance(state, now, allowed, actor=None):
     if now >= closes_at:
         deadline = closes_at + ROUND_LENGTH
         if now < deadline:
-            for first, second in select_pairs(people, allowed, set()):
+            mutual = lambda first, second: (second in people[first]['liked'] and first in people[second]['liked'] and allowed(first, second))
+            for first, second in select_pairs(people, mutual, set()):
                 pair_id = token_urlsafe(12)
                 pair = {'id': pair_id, 'people': [first, second]}
                 start_place(pair, people, deadline)
                 pairs[pair_id] = pair
                 people[first]['pair_id'] = people[second]['pair_id'] = pair_id
         for person in people.values():
-            person.update(active=False, liked=[])
+            person['active'] = False
         state['round_closes_at'] = boundary(closes_at, now).isoformat()
 
     for pair in pairs.values():
@@ -148,7 +146,7 @@ def act(state, actor, data, now, allowed, profile_card):
         if action == 'join':
             if pair and pair['stage'] != 'closed':
                 raise DatingActionError('Finish your current pair first.')
-            previous = person if person.get('active') else participant(now)
+            previous = person if person.get('active') else {**participant(now), 'liked': person.get('liked', []), 'opened': person.get('opened', [])}
             people[actor] = {
                 **previous,
                 **profile_card,

@@ -13,6 +13,7 @@ class Node {
         this.children = [];
         this.listeners = {};
         this.textContent = text;
+        this.classList = {add() {}};
     }
 
     append(...children) {
@@ -21,7 +22,10 @@ class Node {
     }
     replaceChildren(...children) { this.children = []; this.append(...children); }
     addEventListener(name, handler) { this.listeners[name] = handler; }
+    removeEventListener(name) { delete this.listeners[name]; }
     setAttribute() {}
+    showModal() { this.open = true; }
+    close() { this.open = false; this.listeners.close?.(); }
 
     focus() {}
     querySelector(selector) {
@@ -47,33 +51,44 @@ function find(node, condition) {
     }
 }
 
-function fixture(initialState) {
+function fixture(initialState, shared = false, extra = {}) {
     let state = initialState;
     let current = [55, 37];
     let zoom = 11;
     const calls = [];
     const circles = [];
     const mapEvents = {};
-    const layer = {addTo: () => layer, on() {}, clearLayers() {}};
+    const markers = [];
+    const layer = {addTo: () => layer, on() {}, clearLayers() { markers.length = 0; }};
+    const mapNode = new Node('div');
+    let removed = false, layerRemoved = false, mapsCreated = 0;
     const map = {
         attributionControl: {setPrefix(prefix) { this.prefix = prefix; }},
         setView: (value, nextZoom) => { current = value; zoom = nextZoom ?? zoom; },
         getZoom: () => zoom,
+        getContainer: () => mapNode,
+        off: (name) => { delete mapEvents[name]; },
+        removeLayer: () => { layerRemoved = true; },
         on: (name, handler) => { mapEvents[name] = handler; },
         getCenter: () => ({wrap: () => ({lat: current[0], lng: current[1]})}),
         dragging: {moving: () => false},
         invalidateSize() {},
-        remove() {}
+        remove() { removed = true; }
     };
     const window = {
-        L: {map: () => map,
+        L: {map: () => { mapsCreated++; return map; },
             tileLayer: (_, options) => { map.tileAttribution = options.attribution; return layer; },
             control: {zoom: () => layer},
-            layerGroup: () => layer, marker: () => layer, circleMarker: () => layer, divIcon: value => value,
+            layerGroup: () => layer, marker: (point, options) => {
+                const marker = {point, options, events: {}, addTo() { markers.push(this); return this; },
+                    on(name, handler) { this.events[name] = handler; return this; }};
+                return marker;
+            }, circleMarker: () => layer, divIcon: value => value,
             circle: (point, options) => { circles.push([[...point], options.radius]); return layer; }},
         requestAnimationFrame: callback => callback(),
         setInterval() {},
         clearInterval() {},
+        setTimeout, clearTimeout,
         confirm: () => true
     };
     const body = new Node('body');
@@ -83,15 +98,150 @@ function fixture(initialState) {
             constructor(label, value) { super('option', label); this.value = value; }
         }});
     let push;
-    const release = window.datingGame.mount({body, status, invitationToken: 'dating_test', getMapCenter: () => ({center: current, zoom}),
+    const release = window.datingGame.mount({body, status, ...extra, sharedMap: shared ? map : undefined, invitationToken: 'dating_test', getMapCenter: () => ({center: current, zoom}),
         api: async (route, method, data) => {
             calls.push([route, method, data]);
+            if (route.startsWith('invite/') && !method && extra.invitePreview) return extra.invitePreview;
             return state;
         }, subscribe: refresh => { push = refresh; }});
     const click = label => find(body, node => node.tagName === 'button' && node.textContent === label).listeners.click();
     const actions = () => calls.flatMap(([, , data]) => data ? [JSON.parse(JSON.stringify(data))] : []);
-    return {body, current: () => [...current], map, mapEvents, push, release, click, actions, calls, circles, setState: next => { state = next; }};
+    return {body, current: () => [...current], map, mapEvents, push, release, click, actions, calls, circles, markers, mapState: () => ({removed, layerRemoved, mapsCreated}), setState: next => { state = next; }};
 }
+
+test('shared map is reused and its game handlers and layer are removed on exit', async () => {
+    const game = fixture(round, true);
+    await settle();
+    assert.equal(game.mapState().mapsCreated, 0);
+    assert.ok(game.mapEvents.dragstart);
+    assert.ok(game.mapEvents.moveend);
+    game.release();
+    assert.deepEqual(game.mapState(), {removed: false, layerRemoved: true, mapsCreated: 0});
+    assert.equal(game.mapEvents.dragstart, undefined);
+    assert.equal(game.mapEvents.moveend, undefined);
+});
+
+test('missing point opens editor and cancelling returns without saving', async () => {
+    let cancelled = 0, saved = 0;
+    const game = fixture(round, false, {saveProfilePoint: async () => { saved++; }, onCancelPoint: () => { cancelled++; }});
+    await settle();
+    assert.ok(find(game.body, node => node.className === 'dating-game-sheet dating-game-point-editor'));
+    game.click('Отмена');
+    assert.equal(cancelled, 1);
+    assert.equal(saved, 0);
+    game.release();
+});
+
+test('invitation area centers only a missing point without saving it', async () => {
+    let saved = 0;
+    const invitePreview = {inviter: {pseudonym: 'Анна', area: {latitude: 48, longitude: 11}}};
+    const game = fixture(round, false, {invitePreview, saveProfilePoint: async () => { saved++; }});
+    await settle();
+    assert.deepEqual(game.current(), [48, 11]);
+    assert.equal(game.map.getZoom(), 15);
+    assert.ok(find(game.body, node => node.textContent.includes('Приглашает Анна')));
+    assert.equal(saved, 0);
+    game.release();
+});
+
+test('missing invitation area keeps the camera while choosing a new point', async () => {
+    const game = fixture(round, false, {invitePreview: {inviter: {pseudonym: 'Анна', area: null}},
+        saveProfilePoint: async () => { throw new Error('unexpected save'); }});
+    await settle();
+    assert.deepEqual(game.current(), [55, 37]);
+    assert.ok(find(game.body, node => node.className === 'dating-game-sheet dating-game-point-editor'));
+    game.release();
+});
+
+test('missing invitation area leaves the camera and saved point unchanged', async () => {
+    const invitePreview = {inviter: {pseudonym: 'Анна', area: null}};
+    const game = fixture({...round, game_point: {latitude: 56, longitude: 38}}, false,
+        {invitePreview, saveProfilePoint: async () => { throw new Error('unexpected save'); }});
+    await settle();
+    assert.deepEqual(game.current(), [55, 37]);
+    assert.equal(find(game.body, node => node.className === 'dating-game-sheet dating-game-point-editor'), undefined);
+    game.release();
+});
+
+test('invitation area does not move an existing saved point or camera', async () => {
+    const game = fixture({...round, game_point: {latitude: 56, longitude: 38}}, false,
+        {invitePreview: {inviter: {pseudonym: 'Анна', area: {latitude: 48, longitude: 11}}},
+            saveProfilePoint: async () => { throw new Error('unexpected save'); }});
+    await settle();
+    assert.deepEqual(game.current(), [55, 37]);
+    assert.equal(find(game.body, node => node.className === 'dating-game-sheet dating-game-point-editor'), undefined);
+    game.release();
+});
+
+test('saved point does not automatically open editor', async () => {
+    const game = fixture({...round, game_point: {latitude: 55, longitude: 37}}, false, {saveProfilePoint: async () => {}});
+    await settle();
+    assert.equal(find(game.body, node => node.className === 'dating-game-sheet dating-game-point-editor'), undefined);
+    game.release();
+});
+
+test('saved point is hidden before joining', async () => {
+    const game = fixture({...round, game_point: {latitude: 55, longitude: 37}});
+    await settle();
+    assert.equal(game.markers.length, 0);
+    game.release();
+});
+
+test('lobby filters only change displayed participants', async () => {
+    const participants = [
+        {person_id: 1, latitude: 55, longitude: 37, age: 25, liked: true},
+        {person_id: 2, latitude: 56, longitude: 38, age: 45, liked: false},
+    ];
+    const game = fixture({...round, joined: true, participants});
+    await settle();
+    assert.equal(game.markers.length, 2);
+    let filter = find(game.body, node => node.tagName === 'select');
+    filter.value = 'liked';
+    filter.listeners.change();
+    assert.equal(game.markers.length, 1);
+    filter = find(game.body, node => node.tagName === 'select');
+    filter.value = 'all';
+    filter.listeners.change();
+    let ages = [];
+    function collect(node) { if (node.tagName === 'input' && node.type === 'number') ages.push(node); node.children.forEach(collect); }
+    collect(game.body);
+    ages[0].value = '30';
+    ages[0].listeners.change();
+    assert.equal(game.markers.length, 1);
+    assert.deepEqual(game.actions(), []);
+    game.release();
+});
+
+test('new filter hides profiles opened in this session', async () => {
+    const participants = [{person_id: 7, latitude: 55, longitude: 37, age: 30, liked: false}];
+    const game = fixture({...round, joined: true, participants});
+    await settle();
+    game.markers[0].events.click();
+    await new Promise(resolve => setTimeout(resolve, 320));
+    find(game.body, node => node.className === 'dating-card dating-game-person-dialog').close();
+    const filter = find(game.body, node => node.tagName === 'select');
+    filter.value = 'new';
+    filter.listeners.change();
+    assert.equal(game.markers.length, 0);
+    assert.deepEqual(game.actions().map(action => action.action), ['open']);
+    game.release();
+});
+
+test('lobby markers open cards and toggle likes on double tap', async () => {
+    const person = {person_id: 7, latitude: 55, longitude: 37, gender: 'male', age: 30, liked: false,
+        telegram_profile_url: 'https://t.me/example_user', bot_profile_url: 'https://t.me/example_bot?start=profile_7'};
+    const game = fixture({...round, joined: true, participants: [person]});
+    await settle();
+    game.markers[0].events.click();
+    await new Promise(resolve => setTimeout(resolve, 320));
+    assert.ok(find(game.body, node => node.textContent === 'Симпатия'));
+    assert.ok(find(game.body, node => node.href === person.telegram_profile_url));
+    game.markers[0].events.dblclick({originalEvent: {stopPropagation() {}}});
+    assert.match(game.markers[0].options.icon.className, /dating-game-liked/);
+    await settle();
+    assert.deepEqual(game.actions().map(action => action.action), ['open', 'like']);
+    game.release();
+});
 
 const profile = {age: 30, gender: 'female'};
 const round = {round_closes_at: '2026-12-13T23:00:00Z', participants: [], profile};

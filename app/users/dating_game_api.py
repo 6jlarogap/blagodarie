@@ -2,6 +2,8 @@ from collections.abc import Mapping
 from copy import deepcopy
 from datetime import timezone as datetime_timezone
 from functools import lru_cache
+import logging
+import re
 
 from django.contrib.auth import get_user_model
 from django.db import transaction
@@ -16,7 +18,21 @@ from .dating_clock import aware_time
 from .dating_invites import mark_invite_joined
 from .dating_live import notify_dating
 from .dating_round import DatingActionError
-from .models import DatingGame, Profile, TelegramApiMixin
+from .models import DatingGame, Oauth, Profile, TelegramApiMixin
+
+
+logger = logging.getLogger(__name__)
+
+
+def notify_first_entry(inviter):
+    try:
+        sent = TelegramApiMixin().send_to_telegram(
+            'По вашей ссылке новый участник впервые вошёл в лобби знакомств.', user=inviter,
+        )
+    except Exception:
+        sent = False
+    if not sent:
+        logger.warning('First lobby entry notification could not be delivered')
 
 
 def profile_point(profile):
@@ -62,8 +78,8 @@ def profile_card(settings, previous, data):
     age = data.get('age', previous.get('age', settings['age']))
     gender = data.get('gender')
     pseudonym = data.get('pseudonym', previous.get('pseudonym', settings['pseudonym'])) or ''
-    if type(age) is not int or not 18 <= age <= 120:
-        raise DatingActionError('Enter your age from 18 to 120.')
+    if type(age) is not int or not 1 <= age <= 120:
+        raise DatingActionError('Enter your age from 1 to 120.')
     if gender not in ('female', 'male'):
         raise DatingActionError('Choose a gender.')
     if not isinstance(pseudonym, str) or len(pseudonym) > 40:
@@ -120,13 +136,16 @@ class DatingGameAPI(DatingAPI):
                     action = data.get('action')
                     if action == 'join':
                         card = profile_card(settings, state['people'].get(actor, {}), data)
+                    first_entry = card is not None and actor not in state['people']
                     dating_game.act(state, actor, data, now, allowed, card)
                     if card is not None:
                         location = state['people'][actor]['point']
                         if profile.put_geodata(**location):
                             from .group_map_events import publish_map_changed
                             transaction.on_commit(lambda: publish_map_changed(request.user.pk), robust=True)
-                        mark_invite_joined(profile, None, now)
+                        inviter = mark_invite_joined(profile, None, now) if first_entry else None
+                        if inviter:
+                            transaction.on_commit(lambda: notify_first_entry(inviter), robust=True)
                     if action == 'answer' and data.get('yes') is True:
                         pair = dating_game.current_pair(state['people'], state['pairs'], actor)
                         notify = notify or pair['stage'] == 'place'
@@ -136,6 +155,19 @@ class DatingGameAPI(DatingAPI):
                     error = failure
             save_game(game, previous, notify)
             result = dating_game.view(state, actor, now, allowed)
+            visible = {card['person_id']: card for card in result['participants']}
+            visible_users = {key: person['lobby_id'] for key, person in state['people'].items()
+                             if person['lobby_id'] in visible}
+            profiles = Profile.objects.filter(user_id__in=visible_users).select_related('user')
+            telegram_names = dict(Oauth.objects.filter(
+                user_id__in=visible_users, provider=Oauth.PROVIDER_TELEGRAM,
+            ).values_list('user_id', 'username'))
+            for source in profiles:
+                card = visible[visible_users[str(source.user_id)]]
+                card['profile_uuid'] = str(source.uuid)
+                username = telegram_names.get(source.user_id) or ''
+                card['telegram_profile_url'] = f'https://t.me/{username}' if re.fullmatch(r'[A-Za-z0-9_]+', username) else None
+                card['bot_profile_url'] = TelegramApiMixin().get_deeplink(source.user) or None
             result['game_point'] = profile_point(profile)
             if result['pair'] and result['pair']['stage'] == 'closed':
                 pair = state['pairs'][result['pair']['id']]

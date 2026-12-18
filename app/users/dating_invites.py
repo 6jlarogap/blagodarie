@@ -1,6 +1,7 @@
 from base64 import b64encode
 from datetime import date, timedelta
 from io import BytesIO
+from math import floor, isfinite
 from secrets import token_urlsafe
 from urllib.parse import urlencode
 
@@ -84,6 +85,22 @@ def valid_invite(invitation, recipient):
     )
 
 
+def inviter_area(profile, inviter):
+    from .service_maps import GroupMapAPI
+
+    map_api = GroupMapAPI()
+    hidden = map_api.rental_mistrust_owner_ids(profile.user)
+    visible = map_api.visible_points(Profile.objects.filter(pk=inviter.pk), hidden).first()
+    if not visible:
+        return None
+    latitude, longitude = float(visible.latitude), float(visible.longitude)
+    if not isfinite(latitude) or not isfinite(longitude):
+        return None
+    area = {'latitude': round((floor(min(latitude, 89.999999) * 20) + 0.5) / 20, 3),
+            'longitude': round((floor(min(longitude, 179.999999) * 20) + 0.5) / 20, 3)}
+    return None if area == {'latitude': latitude, 'longitude': longitude} else area
+
+
 def current_lobby_preview(profile, eligible, invitation, accept):
     if accept:
         Profile.objects.select_for_update(no_key=True).get(pk=profile.pk)
@@ -104,7 +121,7 @@ def current_lobby_preview(profile, eligible, invitation, accept):
         accepted = True
     inviter_settings = getattr(invitation.inviter, 'datingprofile', None)
     pseudonym = inviter_settings.settings.get('pseudonym') if inviter_settings else None
-    return {'inviter': {'pseudonym': pseudonym or 'Участник'}, 'accepted': accepted}
+    return {'inviter': {'pseudonym': pseudonym or 'Участник', 'area': inviter_area(profile, invitation.inviter)}, 'accepted': accepted}
 
 
 @transaction.atomic
@@ -160,3 +177,4 @@ def mark_invite_joined(profile, invite_date, now):
         if valid_invite(invitation, profile):
             accepted.joined_at = database_time(now)
             accepted.save(update_fields=['joined_at'])
+            return accepted.inviter.user

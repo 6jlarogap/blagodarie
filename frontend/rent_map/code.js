@@ -1476,7 +1476,7 @@
         var controls = document.createElement('div');
         controls.className = 'meetup-person';
         card.insertBefore(controls, status);
-        appendMeetupMarks(controls, marks.data, [['meet', 'Встретить'], ['excluded', 'Исключить']], function (mark, value) {
+        appendMeetupMarks(controls, marks.data, [['meet', 'Встретиться'], ['excluded', 'Исключить']], function (mark, value) {
           return serviceAuthRequest('/api/group/evening/meetups/', {
             method: 'POST', json: { action: 'person', target_uuid: point.uuid, mark: mark, value: value }
           });
@@ -2148,6 +2148,20 @@
           });
         } else if (own) marker.bindPopup(groupOwnPointPopup);
         else if (point.uuid) {
+          var markingMeeting = false;
+          marker.on('dblclick', async function (event) {
+            if (event.originalEvent) window.L.DomEvent.stopPropagation(event.originalEvent);
+            if (markingMeeting || !state.auth || !state.auth.auth_token) return;
+            markingMeeting = true;
+            try {
+              var response = await serviceAuthRequest('/api/group/evening/meetups/', {
+                method: 'POST', json: { action: 'person', target_uuid: point.uuid, mark: 'meet', value: true }
+              });
+              if (!response.ok) throw new Error('mark failed');
+            } catch (error) {
+              setMapError('Не удалось сохранить отметку. Повторите попытку.');
+            } finally { markingMeeting = false; }
+          });
           marker.bindPopup(document.createElement('div'));
           marker.on('popupopen', function () { marker.setPopupContent(groupProfilePopup(point, marker)); });
         } else if (point.popup) marker.bindPopup(point.popup);
@@ -2248,6 +2262,7 @@
               }).addTo(state.map);
             }
           });
+          if (state.updateDatingTrustLinks) state.updateDatingTrustLinks();
         };
         state.renderGroupTrustLinks();
       }
@@ -2435,22 +2450,41 @@
     el.groupSphereCurrent.setAttribute('aria-current', 'true');
     el.groupPeople.hidden = true;
     el.groupEvening.hidden = true;
-    var arrowsWasHidden = false;
     var previousMapTab = null;
+    var datingVisibleUuids = [];
+    function updateDatingTrustLinks() {
+      var nodes = state.groupData && state.groupData.nodes || [];
+      var links = state.groupData && state.groupData.links || [];
+      var visible = new Set(datingVisibleUuids);
+      if (state.auth && state.auth.user_uuid) visible.add(state.auth.user_uuid);
+      var visibleIds = new Set(nodes.filter(function (node) { return visible.has(node.uuid); }).map(function (node) { return String(node.id); }));
+      links.forEach(function (link, index) {
+        var show = visibleIds.has(String(link.source)) && visibleIds.has(String(link.target));
+        ['link-', 'arrow-'].forEach(function (prefix) {
+          var layer = state.markers[prefix + index];
+          var element = layer && layer.getElement && layer.getElement();
+          if (element) element.classList.toggle('dating-link-visible', show);
+        });
+      });
+    }
+    state.updateDatingTrustLinks = updateDatingTrustLinks;
     var dating = window.datingMap.attach({
       startParam: datingStartParam,
       request: datingRequest,
-        saveProfilePoint: saveDatingProfilePoint,
+      saveProfilePoint: saveDatingProfilePoint,
       subscribe: subscribeDating,
+      sharedMap: state.map,
+      onCancelPoint: function () { (previousMapTab || el.groupPeople).click(); },
+      onVisibleParticipants: function (uuids) {
+        datingVisibleUuids = uuids;
+        updateDatingTrustLinks();
+      },
       getMapCenter: function () {
-          return { center: state.map.getCenter(), zoom: state.map.getZoom() };
-        },
-      onClose: function (camera) {
-          if (camera) state.map.setView(camera.center, camera.zoom, { animate: false });
+        return { center: state.map.getCenter(), zoom: state.map.getZoom() };
+      },
+      onClose: function () {
+        document.body.classList.remove('dating-map-active');
         el.groupDating.setAttribute('aria-pressed', 'false');
-        el.map.inert = false;
-        el.map.classList.toggle('group-trust-arrows-hidden', arrowsWasHidden);
-        trustArrows.hidden = false;
         if (previousMapTab) previousMapTab.setAttribute('aria-pressed', 'true');
       }
     });
@@ -2460,11 +2494,13 @@
         return tab.getAttribute('aria-pressed') === 'true';
       });
       if (previousMapTab) previousMapTab.setAttribute('aria-pressed', 'false');
-      arrowsWasHidden = el.map.classList.contains('group-trust-arrows-hidden');
-      el.map.classList.add('group-trust-arrows-hidden');
-      trustArrows.hidden = true;
+      if (eveningActive) {
+        leaveEvening();
+        Object.keys(state.markers).forEach(function (key) { state.markers[key].addTo(state.map); });
+      }
+      state.map.closePopup();
+      document.body.classList.add('dating-map-active');
       el.groupDating.setAttribute('aria-pressed', 'true');
-      el.map.inert = true;
       dating.open();
     });
     el.groupPeople.addEventListener('click', dating.close);
@@ -3277,6 +3313,26 @@
               title: place.title || place.address,
               icon: eveningEventIcon(place, assignedEvent)
             });
+            var selectingEvent = false;
+            marker.on('dblclick', async function (event) {
+              if (event.originalEvent) window.L.DomEvent.stopPropagation(event.originalEvent);
+              if (selectingEvent || place.liked || place.read_only || place.status !== 'enabled' || request !== eveningRequest || !eveningActive) return;
+              selectingEvent = true;
+              try {
+                var sharedAction = isSharedEvent;
+                var response = await serviceAuthRequest('/api/group/evening/meetups/', {
+                  method: 'POST', json: Object.assign({}, sharedAction ? { shared: true } : params, { action: 'place', mark: 'liked', value: true },
+                    sharedAction ? { public_id: place.public_id } : { event_id: place.id },
+                    place.owned && !sharedAction ? { mine: true } : {})
+                });
+                if (!response.ok) throw new Error('mark failed');
+                if (request !== eveningRequest || !eveningActive) return;
+                place.liked = true;
+                marker.setIcon(eveningEventIcon(place, assignedEvent));
+              } catch (error) {
+                setMapError('Не удалось сохранить отметку. Повторите попытку.');
+              } finally { selectingEvent = false; }
+            });
             var event = { id: place.id, coords: coords, marker: marker, matchesFilter: !isSharedEvent || sharedPlaceMatches,
               place: place };
             meetupEventMarkers.push(event);
@@ -3404,6 +3460,7 @@
       eveningActive = true;
       groupOffersActive = showOffers === true;
       state.groupEveningVisible = true;
+      eveningFitDone = true;
       el.groupMapFilters.hidden = true;
       el.profilePointEdit.hidden = Boolean(state.serviceOwnPoint) || !state.auth || !state.auth.auth_token;
       renderServiceOwnPoint();

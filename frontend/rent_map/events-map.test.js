@@ -76,6 +76,42 @@ function goHarness({ zoom = 8, ownPoint = [0, 0], bounds = [0, 1] } = {}) {
   return { click, fits, nearbyBounds, sent, status, result, context };
 }
 
+test('double tap marks the selected person to meet once', async () => {
+  let doubleTap;
+  const writes = [];
+  const context = {
+    marker: {on: (_, handler) => { doubleTap = handler; }},
+    point: {uuid: 'person'}, state: {auth: {auth_token: 'token'}},
+    serviceAuthRequest: async (_, options) => { writes.push(options.json); return {ok: true}; },
+    setMapError: message => { throw new Error(message); }, window: {L: {DomEvent: {stopPropagation() {}}}},
+  };
+  vm.runInNewContext(section('var markingMeeting = false;', '          marker.bindPopup(document.createElement'), context);
+  await doubleTap({});
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].target_uuid, 'person');
+  assert.equal(writes[0].mark, 'meet');
+  assert.equal(writes[0].value, true);
+});
+
+test('lobby trust links expose only connections between visible participants', () => {
+  let options;
+  const shown = {};
+  const layer = name => ({getElement: () => ({classList: {toggle: (_, value) => { shown[name] = value; }}})});
+  const context = {
+    state: {auth: {user_uuid: 'self'}, map: {}, groupData: {
+      nodes: [{id: 1, uuid: 'self'}, {id: 2, uuid: 'visible'}, {id: 3, uuid: 'hidden'}],
+      links: [{source: 1, target: 2}, {source: 1, target: 3}],
+    }, markers: {'link-0': layer('line0'), 'arrow-0': layer('arrow0'), 'link-1': layer('line1'), 'arrow-1': layer('arrow1')}},
+    window: {datingMap: {attach: value => { options = value; return {}; }}},
+    datingRequest() {}, saveDatingProfilePoint() {}, subscribeDating() {}, datingStartParam: '', el: {},
+  };
+  vm.runInNewContext(section('var previousMapTab = null;', "    el.groupDating.addEventListener('click'"), context);
+  options.onVisibleParticipants(['visible']);
+  assert.deepEqual(shown, {line0: true, arrow0: true, line1: false, arrow1: false});
+  options.onVisibleParticipants([]);
+  assert.deepEqual(shown, {line0: false, arrow0: false, line1: false, arrow1: false});
+});
+
 test('Go fits the saved point from a wide view and sends only eligible events within 50 km', async () => {
   const { click, fits, nearbyBounds, sent } = goHarness({ zoom: 4 });
   await click();
@@ -120,12 +156,13 @@ test('Event filter counts only matching events in both viewport and world totals
 });
 
 
-test('Zooming out groups nearby events across cell boundaries', () => {
+test('Zooming out groups nearby events across cell boundaries', async () => {
   const places = [
-    { id: 1, title: 'Встреча', coords: [47, 47] },
+    { id: 1, title: 'Встреча', coords: [47, 47], status: 'enabled' },
     { id: 2, title: 'Прогулка', coords: [49, 49] },
   ];
   let scale = 32;
+  const writes = [];
   const context = {
     meetupData: { events: places },
     sharedPlace: null,
@@ -136,6 +173,8 @@ test('Zooming out groups nearby events across cell boundaries', () => {
     eveningMarkers: [],
     params: {},
     request: 1,
+    eveningRequest: 1, eveningActive: true,
+    serviceAuthRequest: async (_, options) => { writes.push(options.json); return {ok: true}; },
     serviceCoordinates: place => place.coords,
     eveningEventIcon: () => ({}),
     meetupCard: place => place.title,
@@ -161,6 +200,9 @@ test('Zooming out groups nearby events across cell boundaries', () => {
           coords,
           options,
           addTo() { return this; },
+          events: {},
+          on(name, handler) { this.events[name] = handler; return this; },
+          setIcon(icon) { this.options.icon = icon; },
           bindPopup(popup) { this.popup = popup; return this; },
         }),
         divIcon: options => options,
@@ -174,7 +216,15 @@ test('Zooming out groups nearby events across cell boundaries', () => {
     return context.eveningMarkers;
   };
 
-  assert.equal(renderMarkers().length, 2);
+  const singles = renderMarkers();
+  assert.equal(singles.length, 2);
+  await singles[0].events.dblclick({});
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].action, 'place');
+  assert.equal(writes[0].event_id, 1);
+  assert.equal(writes[0].value, true);
+  await singles[0].events.dblclick({});
+  assert.equal(writes.length, 1);
   scale = 1;
   const markers = renderMarkers();
   assert.equal(markers.length, 1);
