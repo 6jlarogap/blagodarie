@@ -840,6 +840,13 @@
     });
   }
 
+  function saveDatingProfileDetails(details) {
+    var data = Object.assign({}, details);
+    if (data.gender) data.gender = data.gender === 'female' ? 'f' : 'm';
+    if (data.dob) data.dob = data.dob.split('-').reverse().join('.');
+    return saveDatingProfilePoint(data);
+  }
+
   async function datingRequest(path, options) {
     if (!state.auth || !state.auth.auth_token) throw new Error('Откройте знакомства из Telegram.');
     var result = await serviceAuthRequest(path, options);
@@ -2472,6 +2479,7 @@
       startParam: datingStartParam,
       request: datingRequest,
       saveProfilePoint: saveDatingProfilePoint,
+      saveProfileDetails: saveDatingProfileDetails,
       subscribe: subscribeDating,
       sharedMap: state.map,
       onCancelPoint: function () { (previousMapTab || el.groupPeople).click(); },
@@ -2482,10 +2490,10 @@
       getMapCenter: function () {
         return { center: state.map.getCenter(), zoom: state.map.getZoom() };
       },
-      onClose: function () {
+      onClose: function (_camera, restoreTab) {
         document.body.classList.remove('dating-map-active');
         el.groupDating.setAttribute('aria-pressed', 'false');
-        if (previousMapTab) previousMapTab.setAttribute('aria-pressed', 'true');
+        if (restoreTab) (previousMapTab || el.groupPeople).click();
       }
     });
     el.groupDating.addEventListener('click', function () {
@@ -2503,8 +2511,8 @@
       el.groupDating.setAttribute('aria-pressed', 'true');
       dating.open();
     });
-    el.groupPeople.addEventListener('click', dating.close);
-    el.groupEvening.addEventListener('click', dating.close);
+    el.groupPeople.addEventListener('click', function () { dating.close(false); });
+    el.groupEvening.addEventListener('click', function () { dating.close(false); });
     setText(el.profilePointEdit.firstElementChild || el.profilePointEdit, 'Я здесь');
     var meetupAdd = document.createElement('button');
     meetupAdd.type = 'button';

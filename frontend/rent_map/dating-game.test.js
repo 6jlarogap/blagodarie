@@ -180,10 +180,60 @@ test('saved point does not automatically open editor', async () => {
     game.release();
 });
 
-test('saved point is hidden before joining', async () => {
-    const game = fixture({...round, game_point: {latitude: 55, longitude: 37}});
+test('a complete main profile joins directly from the map showing only the saved point', async () => {
+    const game = fixture({...round, game_point: {latitude: 55, longitude: 37},
+        profile: {gender:'female',dob:'1996-04-23',age:87}});
     await settle();
-    assert.equal(game.markers.length, 0);
+    assert.equal(game.markers.length, 1);
+    assert.equal(find(game.body, node => node.tagName === 'form'), undefined);
+    assert.ok(find(game.body, node => node.textContent.startsWith('Другие участники увидят ваш пол, дату рождения')));
+    game.click('Пойти');
+    await settle();
+    assert.equal(find(game.body, node => node.tagName === 'form'), undefined);
+    assert.deepEqual(game.actions(), [{action:'join',round_closes_at:round.round_closes_at,latitude:55,longitude:37}]);
+    game.release();
+});
+
+test('the entry countdown runs from the round time and a saved birth year requires only month and day', async () => {
+    const closes = new Date(Date.now() + 90000).toISOString();
+    const game = fixture({...round, round_closes_at: closes, game_point: {latitude: 55, longitude: 37},
+        profile: {gender:'female',dob:'1996',age:87}});
+    await settle();
+    const timer = find(game.body, node => node.textContent.startsWith('Следующий раунд в '));
+    assert.match(timer.textContent, /через 1:(?:[123]\d)$/);
+    game.click('Пойти');
+    assert.equal(find(game.body, node => node.tagName === 'select'), undefined);
+    assert.equal(find(game.body, node => node.tagName === 'input' && Number(node.max) > 31), undefined);
+    find(game.body, node => node.tagName === 'input' && node.max === '12').value = '4';
+    find(game.body, node => node.tagName === 'input' && node.max === '31').value = '23';
+    await find(game.body, node => node.tagName === 'form').listeners.submit({preventDefault() {}});
+    await settle();
+    assert.deepEqual(game.actions(), [{action:'join',round_closes_at:closes,latitude:55,longitude:37,dob:'1996-04-23'}]);
+    game.release();
+});
+
+test('my profile updates edited fields and preserves an unchanged partial birth date', async () => {
+    const saved = [];
+    const game = fixture({...round, game_point: {latitude: 55, longitude: 37},
+        profile: {gender:'female',dob:'1996-04'}}, false, {saveProfileDetails: async data => { saved.push(data); }});
+    await settle();
+    game.click('Мой профиль');
+    const gender = find(game.body, node => node.tagName === 'select');
+    assert.equal(gender.value, 'female');
+    gender.value = 'male';
+    game.click('Отмена');
+    assert.deepEqual(saved, []);
+
+    game.click('Мой профиль');
+    find(game.body, node => node.tagName === 'select').value = 'male';
+    await find(game.body, node => node.tagName === 'form').listeners.submit({preventDefault() {}});
+    assert.deepEqual(JSON.parse(JSON.stringify(saved)), [{gender:'male'}]);
+
+    game.click('Мой профиль');
+    find(game.body, node => node.tagName === 'input' && node.max === '31').value = '23';
+    await find(game.body, node => node.tagName === 'form').listeners.submit({preventDefault() {}});
+    assert.deepEqual(JSON.parse(JSON.stringify(saved)), [{gender:'male'}, {dob:'1996-04-23'}]);
+    assert.deepEqual(game.actions(), []);
     game.release();
 });
 
@@ -255,24 +305,37 @@ test('uses the group map Leaflet link and retains OpenStreetMap attribution', as
     game.release();
 });
 
-test('opening from a QR and centering with GPS only save a point after an explicit join', async () => {
-    const game = fixture({...round, profile: {age: 30, gender: 'other'}});
+test('a QR arrival saves the point separately and joins with only missing main profile fields', async () => {
+    const game = fixture({...round, profile: {age: 87, gender: 'other', dob: '1996-04'}}, false, {saveProfilePoint: async () => {}});
     await settle();
     assert.ok(find(game.body, node => node.textContent.startsWith('Следующий раунд в ')));
     game.click('Мой район');
     assert.deepEqual(game.current(), [56, 38]);
-    game.click('Сохранить точку в центре');
+    game.click('Сохранить');
+    await settle();
+    assert.equal(find(game.body, node => node.tagName === 'form'), undefined);
     assert.deepEqual(game.actions(), []);
     assert.equal(game.calls.some(([, method]) => method === 'POST'), false);
+
+    game.click('Пойти');
+    assert.ok(find(game.body, node => node.textContent.startsWith('Другие участники увидят ваш пол, дату рождения')));
+    game.click('Отмена');
+    assert.equal(find(game.body, node => node.tagName === 'form'), undefined);
+    assert.deepEqual(game.actions(), []);
+
+    game.click('Пойти');
     const gender = find(game.body, node => node.tagName === 'select');
     assert.equal(gender.required, true);
     assert.equal(gender.value, '');
     assert.deepEqual(gender.children.map(option => option.value), ['', 'female', 'male']);
     gender.value = 'female';
+    const day = find(game.body, node => node.tagName === 'input');
+    assert.equal(day.required, true);
+    assert.equal(day.max, '31');
+    day.value = '23';
     find(game.body, node => node.tagName === 'form').listeners.submit({preventDefault() {}});
     await settle();
-    assert.deepEqual(game.actions(), [{action: 'join', round_closes_at: round.round_closes_at, latitude: 56, longitude: 38,
-        age: 30, gender: 'female'}]);
+    assert.deepEqual(game.actions(), [{action:'join',round_closes_at:round.round_closes_at,latitude:56,longitude:38,dob:'1996-04-23',gender:'female'}]);
     assert.deepEqual(game.calls.filter(([, method]) => method === 'POST').map(([route]) => route), ['invite/dating_test/', 'lobby/']);
     game.release();
 });

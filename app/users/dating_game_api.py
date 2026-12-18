@@ -74,17 +74,47 @@ def access(state, user):
     return allowed
 
 
-def profile_card(settings, previous, data):
-    age = data.get('age', previous.get('age', settings['age']))
-    gender = data.get('gender')
+def completed_years(birthday, today):
+    before_birthday = (today.month, today.day) < (birthday.month, birthday.day)
+    return today.year - birthday.year - before_birthday
+
+
+def demographics(profile, today):
+    dob = profile.dob
+    age = completed_years(dob.d, today) if dob and not (dob.no_month or dob.no_day) else None
+    gender = {'f': 'female', 'm': 'male'}.get(profile.gender)
+    return {'age': age, 'gender': gender}
+
+
+def profile_card(profile, settings, previous, data, today):
+    from app.models import UnclearDate
+
+    card = demographics(profile, today)
+    changes = {}
+    if card['gender'] is None:
+        gender = data.get('gender')
+        if gender not in ('female', 'male'):
+            raise DatingActionError('Choose a gender.')
+        card['gender'] = gender
+        changes['gender'] = 'f' if gender == 'female' else 'm'
+    if card['age'] is None:
+        value = data.get('dob')
+        if not isinstance(value, str) or len(value) != 10 or UnclearDate.check_safe_str(value, format='ymd'):
+            raise DatingActionError('Enter your full date of birth.')
+        dob = UnclearDate.from_str_safe(value, format='ymd')
+        if dob.no_month or dob.no_day or dob > today:
+            raise DatingActionError('Enter a valid date of birth.')
+        if profile.dob and not value.startswith(profile.dob.str_safe(format='ymd') + '-'):
+            raise DatingActionError('Complete the date of birth in your profile.')
+        card['age'] = completed_years(dob.d, today)
+        changes['dob'] = dob
+    if not 1 <= card['age'] <= 120:
+        raise DatingActionError('Your age must be from 1 to 120.')
     pseudonym = data.get('pseudonym', previous.get('pseudonym', settings['pseudonym'])) or ''
-    if type(age) is not int or not 1 <= age <= 120:
-        raise DatingActionError('Enter your age from 1 to 120.')
-    if gender not in ('female', 'male'):
-        raise DatingActionError('Choose a gender.')
     if not isinstance(pseudonym, str) or len(pseudonym) > 40:
         raise DatingActionError('Enter up to 40 characters for the display name.')
-    return {'age': age, 'gender': gender, 'pseudonym': pseudonym.strip()}
+    card['pseudonym'] = pseudonym.strip()
+    return card, changes
 
 
 def save_game(game, previous, notify=True):
@@ -119,12 +149,13 @@ class DatingGameAPI(DatingAPI):
     def run(self, request, data=None):
         profile = actor_profile(request)
         actor = str(request.user.pk)
-        settings = settings_for(profile)
         error = None
         with transaction.atomic():
             game, _ = DatingGame.objects.select_for_update().get_or_create(pk=1)
-            profile.refresh_from_db(fields=('latitude', 'longitude'))
+            profile = Profile.objects.select_for_update().get(pk=profile.pk)
+            settings = settings_for(profile)
             now = aware_time(timezone.now()).astimezone(datetime_timezone.utc)
+            today = now.date()
             state = game.state
             previous = deepcopy(state)
             allowed = access(state, request.user)
@@ -135,10 +166,17 @@ class DatingGameAPI(DatingAPI):
                     card = None
                     action = data.get('action')
                     if action == 'join':
-                        card = profile_card(settings, state['people'].get(actor, {}), data)
+                        card, changes = profile_card(profile, settings, state['people'].get(actor, {}), data, today)
                     first_entry = card is not None and actor not in state['people']
                     dating_game.act(state, actor, data, now, allowed, card)
                     if card is not None:
+                        if changes:
+                            for field, value in changes.items():
+                                setattr(profile, field, value)
+                            update_fields = list(changes)
+                            if 'dob' in changes:
+                                update_fields.extend(('dob_no_month', 'dob_no_day'))
+                            profile.save(update_fields=update_fields)
                         location = state['people'][actor]['point']
                         if profile.put_geodata(**location):
                             from .group_map_events import publish_map_changed
@@ -156,6 +194,8 @@ class DatingGameAPI(DatingAPI):
             save_game(game, previous, notify)
             result = dating_game.view(state, actor, now, allowed)
             visible = {card['person_id']: card for card in result['participants']}
+            for card in visible.values():
+                card.update(age=None, gender=None, dob=None)
             visible_users = {key: person['lobby_id'] for key, person in state['people'].items()
                              if person['lobby_id'] in visible}
             profiles = Profile.objects.filter(user_id__in=visible_users).select_related('user')
@@ -164,6 +204,9 @@ class DatingGameAPI(DatingAPI):
             ).values_list('user_id', 'username'))
             for source in profiles:
                 card = visible[visible_users[str(source.user_id)]]
+                card.update(demographics(source, today))
+                if card['age'] is not None:
+                    card['dob'] = source.dob.str_safe(format='ymd')
                 card['profile_uuid'] = str(source.uuid)
                 username = telegram_names.get(source.user_id) or ''
                 card['telegram_profile_url'] = f'https://t.me/{username}' if re.fullmatch(r'[A-Za-z0-9_]+', username) else None
@@ -177,9 +220,10 @@ class DatingGameAPI(DatingAPI):
                     if source and people_allow_each_other(request.user, source.user):
                         result['pair']['cancelled_by'] = str(source.uuid)
                         result['pair']['cancelled_profile_url'] = TelegramApiMixin().get_deeplink(source.user) or None
-            for key, value in result['profile'].items():
-                if key != 'gender' and value is None:
-                    result['profile'][key] = settings[key]
+            result['profile'].update(demographics(profile, today))
+            result['profile']['dob'] = profile.dob.str_safe(format='ymd') if profile.dob else None
+            if result['profile']['pseudonym'] is None:
+                result['profile']['pseudonym'] = settings['pseudonym']
         if error:
             raise ValidationError({'detail': str(error)}) from error
         return Response(result)

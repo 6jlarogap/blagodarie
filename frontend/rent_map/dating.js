@@ -45,7 +45,7 @@
         else window.open(share, '_blank', 'noopener');
     }
 
-    function attach({request, startParam, standalone = false, getMapCenter, subscribe, saveProfilePoint, sharedMap, onVisibleParticipants, onCancelPoint, onClose}) {
+    function attach({request, startParam, standalone = false, getMapCenter, subscribe, saveProfilePoint, saveProfileDetails, sharedMap, onVisibleParticipants, onCancelPoint, onClose}) {
         const panel = element('section', '', 'dating-panel');
         const dialog = element('dialog', '', 'dating-dialog');
         const body = element('div', '', 'dating-body');
@@ -77,19 +77,19 @@
             return request(apiBase + path, options);
         }
 
-        function close() {
+        function close(restoreTab = true) {
             if (panel.hidden) return;
             panel.hidden = true;
             const camera = releaseGame?.();
             releaseGame = undefined;
-            onClose?.(camera);
+            onClose?.(camera, restoreTab !== false);
         }
 
         function open() {
             panel.hidden = false;
             if (releaseGame) return;
             status.textContent = '';
-            releaseGame = window.datingGame.mount({body, status, api, getMapCenter, subscribe, invitationToken, saveProfilePoint, sharedMap, onVisibleParticipants, onCancelPoint,
+            releaseGame = window.datingGame.mount({body, status, api, getMapCenter, subscribe, invitationToken, saveProfilePoint, saveProfileDetails, sharedMap, onVisibleParticipants, onCancelPoint,
                 invite: () => openInvitation()});
         }
 

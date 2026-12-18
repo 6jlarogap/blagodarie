@@ -398,6 +398,33 @@ body.dating-standalone {
     margin: 0.15rem 0.3rem 0.15rem 0;
 }
 
+.dating-game-profile .dating-game-profile-completion {
+    grid-area: auto;
+    max-height: none;
+    padding: 0;
+    overflow: visible;
+    background: transparent;
+}
+
+.dating-game-date-fields {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+}
+
+.dating-game-date-fields > label {
+    flex: 1 1 4.5rem;
+    min-width: 0;
+}
+
+.dating-game-date-fields input {
+    width: 100%;
+}
+
 .dating-game-profile,
 .dating-game-slots {
     display: grid;

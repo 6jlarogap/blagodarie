@@ -264,8 +264,64 @@ class DatingGameAPITest(DjangoTestCase):
     def join(self, user, closes_at):
         return self.post(
             user, 'join', round_closes_at=closes_at, latitude=52.52, longitude=13.405,
-            age=25, gender='female' if user == self.first else 'male',
+            dob='2001-12-13', gender='female' if user == self.first else 'male',
         )
+
+    def test_completed_age_and_gender_follow_main_profile_edits(self):
+        from app.models import UnclearDate
+
+        profile = Profile.objects.get(user=self.first)
+        profile.gender = 'f'
+        profile.dob = UnclearDate.from_str_safe('2001-12-14', format='ymd')
+        profile.save()
+        state = self.read(self.first)
+        self.assertEqual(state['profile']['age'], 24)
+        self.assertEqual(state['profile']['dob'], '2001-12-14')
+        closes_at = state['round_closes_at']
+        state = self.post(self.first, 'join', round_closes_at=closes_at, latitude=52.52, longitude=13.405)
+        self.assertEqual(state['profile']['gender'], 'female')
+        self.join(self.second, closes_at)
+
+        self.client.force_authenticate(self.first)
+        response = self.client.put('/api/profile', {
+            'uuid': str(profile.uuid), 'gender': 'm', 'dob': '13.12.2000',
+        }, format='json')
+        self.assertEqual(response.status_code, 200, response.data)
+        state = self.read(self.first)
+        self.assertEqual(state['profile']['age'], 26)
+        self.assertEqual(state['profile']['gender'], 'male')
+        participant = self.read(self.second)['participants'][0]
+        self.assertEqual(participant['age'], 26)
+        self.assertEqual(participant['gender'], 'male')
+        self.assertEqual(participant['dob'], '2000-12-13')
+
+    def test_join_completes_only_missing_profile_fields(self):
+        from app.models import UnclearDate
+
+        profile = Profile.objects.get(user=self.first)
+        profile.gender = 'm'
+        profile.dob = UnclearDate.from_str_safe('2001-12', format='ymd')
+        profile.save()
+        state = self.read(self.first)
+        self.assertEqual(state['profile']['dob'], '2001-12')
+        self.assertIsNone(state['profile']['age'])
+        self.assertEqual(state['profile']['gender'], 'male')
+        point = {'latitude': 52.52, 'longitude': 13.405}
+        closes_at = state['round_closes_at']
+
+        self.post(self.first, 'join', 400, round_closes_at=closes_at, dob='2001-11-14', **point)
+        self.post(self.first, 'join', 400, round_closes_at='expired', dob='2001-12-14', **point)
+        profile.refresh_from_db()
+        self.assertEqual(profile.dob.str_safe(format='ymd'), '2001-12')
+        self.assertEqual(profile.gender, 'm')
+
+        state = self.post(self.first, 'join', round_closes_at=closes_at, dob='2001-12-14',
+            gender='female', age=90, **point)
+        profile.refresh_from_db()
+        self.assertEqual(profile.dob.str_safe(format='ymd'), '2001-12-14')
+        self.assertEqual(profile.gender, 'm')
+        self.assertEqual(state['profile']['age'], 24)
+        self.assertEqual(state['profile']['gender'], 'male')
 
     def test_explicit_publication_private_like_retry_and_pair_authorization(self):
         anonymous = self.client.get(self.url)
@@ -305,14 +361,17 @@ class DatingGameAPITest(DjangoTestCase):
                 notify_first_entry(self.first)
         self.assertEqual(logs.output, ['WARNING:users.dating_game_api:First lobby entry notification could not be delivered'])
 
-    def test_links_only_for_visible_joined_participants_and_age_is_self_reported(self):
+    def test_links_and_date_of_birth_are_shown_only_for_visible_joined_participants(self):
         Oauth.objects.create(user=self.second, provider=Oauth.PROVIDER_TELEGRAM, uid='123456', username='second_telegram')
         closes_at = self.read(self.first)['round_closes_at']
         self.join(self.second, closes_at)
         self.assertEqual(self.read(self.observer)['participants'], [])
-        self.post(self.first, 'join', round_closes_at=closes_at, latitude=52.52, longitude=13.405,
-                  age=17, gender='female')
+        joined = self.post(self.first, 'join', round_closes_at=closes_at, latitude=52.52, longitude=13.405,
+                           dob='2009-12-13', gender='female')
+        self.assertEqual(joined['profile']['age'], 17)
         card = self.read(self.first)['participants'][0]
+        self.assertEqual(card['dob'], '2001-12-13')
+        self.assertEqual(card['age'], 25)
         self.assertEqual(card['telegram_profile_url'], 'https://t.me/second_telegram')
         self.assertIn('bot_profile_url', card)
         self.assertEqual(card['profile_uuid'], str(self.second.profile.uuid))
@@ -371,16 +430,24 @@ class DatingGameAPITest(DjangoTestCase):
         self.assertNotIn('cancelled_profile_url', own['pair'])
         self.assertIsNone(self.read(self.observer)['pair'])
 
-    def test_requires_an_explicit_supported_gender_and_rejects_report_action(self):
+    def test_requires_main_profile_gender_and_full_date_of_birth(self):
         initial = self.read(self.first)
         self.assertIsNone(initial['profile']['gender'])
-        entry = dict(round_closes_at=initial['round_closes_at'], latitude=52.52, longitude=13.405,
-                     age=25, adult_confirmed=True)
-        self.post(self.first, 'join', status=400, round_closes_at=initial['round_closes_at'], age=25, gender='male')
-        self.post(self.first, 'join', status=400, **entry)
-        self.post(self.first, 'join', status=400, gender='other', **entry)
-        joined = self.post(self.first, 'join', gender='male', **entry)
+        self.assertIsNone(initial['profile']['dob'])
+        self.assertIsNone(initial['profile']['age'])
+        entry = dict(round_closes_at=initial['round_closes_at'], latitude=52.52, longitude=13.405)
+        self.post(self.first, 'join', status=400, age=25, gender='male', **entry)
+        self.post(self.first, 'join', status=400, dob='2001-12-13', **entry)
+        self.post(self.first, 'join', status=400, gender='other', dob='2001-12-13', **entry)
+        for dob in ('2001-12', '2001-02-29', '2026-12-14', '2026-12-13', '1905-12-13'):
+            with self.subTest(dob=dob):
+                self.post(self.first, 'join', status=400, gender='male', dob=dob, **entry)
+        profile = Profile.objects.get(user=self.first)
+        self.assertIsNone(profile.dob)
+        self.assertIsNone(profile.gender)
+        joined = self.post(self.first, 'join', gender='male', dob='2001-12-13', **entry)
         self.assertEqual(joined['profile']['gender'], 'male')
+        self.assertEqual(joined['profile']['age'], 25)
         self.post(self.first, 'report', status=400, round_closes_at=initial['round_closes_at'])
 
     def test_invitation_area_requires_visible_point_and_never_returns_exact_coordinates(self):

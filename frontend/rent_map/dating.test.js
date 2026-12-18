@@ -35,7 +35,7 @@ function find(root, predicate) {
     }
 }
 
-function mount(request, startParam) {
+function mount(request, startParam, onClose) {
     const body = node('body');
     const copied = [];
     const shared = [];
@@ -50,7 +50,7 @@ function mount(request, startParam) {
         document: { body, createElement: node, createTextNode: value => node('#text', value) },
         Option: function (label, value) { Object.assign(this, node('option', label), { value: String(value) }); }
     });
-    const dating = window.datingMap.attach({ request, startParam, standalone: true });
+    const dating = window.datingMap.attach({ request, startParam, standalone: true, onClose });
     return { dating, body, copied, shared, mounted, releases: () => releases };
 }
 
@@ -91,6 +91,17 @@ test('opening a personal invitation gives the same token to the game', () => {
     assert.equal(mounted[0].invitationToken, 'dating_example');
     dating.close();
     assert.equal(releases(), 1);
+});
+
+test('closing the panel distinguishes going back from choosing another map tab', () => {
+    const restored = [];
+    const { dating, releases } = mount(() => {}, '', (_camera, restoreTab) => restored.push(restoreTab));
+    dating.open();
+    dating.close();
+    dating.open();
+    dating.close(false);
+    assert.deepEqual(restored, [true, false]);
+    assert.equal(releases(), 2);
 });
 
 test('opening an invitation from the game offers no date control', async () => {

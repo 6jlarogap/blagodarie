@@ -36,7 +36,7 @@
         return new Date(value).toLocaleString('ru-RU', {day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'});
     }
 
-    function mount({body, status, api, getMapCenter, subscribe, invitationToken, invite, saveProfilePoint, sharedMap, onVisibleParticipants, onCancelPoint}) {
+    function mount({body, status, api, getMapCenter, subscribe, invitationToken, invite, saveProfilePoint, saveProfileDetails, sharedMap, onVisibleParticipants, onCancelPoint}) {
         const mapNode = sharedMap ? sharedMap.getContainer() : element('div', '', 'dating-game-map');
         const content = element('section', '', 'dating-game-sheet');
         const marker = element('div', '', 'dating-game-crosshair');
@@ -65,7 +65,6 @@
         let modeKey;
         let profileForm;
         let roundLabel;
-        let pointFeedback;
         let clockLabel;
         let lastRender;
         let lastMarkers;
@@ -219,65 +218,131 @@
             action(name, {round_closes_at: state.round_closes_at, ...data});
         }
 
+        const profileVisibility = 'Другие участники увидят ваш пол, дату рождения, возраст в полных годах и примерную точку на карте.';
+
         function renderProfile() {
             if (profileForm) { content.append(profileForm); return; }
-            const profile = state.profile || {};
-            const age = element('input');
-            age.type = 'number';
-            age.min = '1';
-            age.max = '120';
-            age.required = true;
-            age.value = profile.age || '';
-            const gender = element('select');
-            gender.required = true;
-            gender.append(new Option('Выберите', ''));
-            Object.entries(genderLabels).forEach(([value, name]) => gender.append(new Option(name, value)));
-            gender.value = Object.hasOwn(genderLabels, profile.gender) ? profile.gender : '';
-            profileForm = element('form', '', 'dating-game-profile');
-            pointFeedback = element('p', validPoint(point) ? 'Игровая точка сохранена.' : 'Поставьте примерную точку для игры.');
-            pointFeedback.setAttribute('role', 'status');
-            const savePoint = button('Сохранить точку в центре', async () => {
-                if (!map) return;
-                const next = centerPoint();
-                savePoint.disabled = true;
-                cancelPoint.disabled = true;
-                join.disabled = true;
-                try {
-                    if (saveProfilePoint) await saveProfilePoint(next);
-                    if (!active) return;
-                    state.game_point = next;
-                    point = next;
-                    pointFeedback.textContent = 'Точка сохранена.';
-                    drawMarkers();
-                } catch {
-                    pointFeedback.textContent = 'Не удалось сохранить точку. Попробуйте ещё раз.';
-                } finally {
-                    savePoint.disabled = false;
-                    cancelPoint.disabled = false;
-                    join.disabled = false;
-                }
-            });
-            const cancelPoint = button('Отменить выбор точки', () => {
-                point = state.game_point;
-                pointFeedback.textContent = validPoint(point) ? 'Восстановлена сохранённая точка.' : 'Поставьте примерную точку для игры.';
-                if (map && validPoint(point)) map.setView(coords(point), 16, {animate: false});
-                drawMarkers();
-            });
-            const join = button('Пойти', () => {});
-            join.type = 'submit';
+            profileForm = element('section', '', 'dating-game-profile');
             roundLabel = element('p');
-            profileForm.append(element('h3', 'Войти в игру'), roundLabel, entranceHint, field('Возраст', age), field('Пол', gender),
-                pointFeedback, savePoint, cancelPoint, join);
-            profileForm.addEventListener('submit', event => {
+            const join = button('Пойти', () => {
+                if (mutationCount || !validPoint(point)) return;
+                openProfileForm(profileForm, join, true);
+            });
+            const visibility = element('p', profileVisibility);
+            profileForm.append(roundLabel, entranceHint, visibility, join);
+            content.append(profileForm);
+        }
+
+        function updateRoundLabel() {
+            const closesAt = Date.parse(state.round_closes_at);
+            if (!Number.isFinite(closesAt)) { roundLabel.textContent = ''; return; }
+            const seconds = Math.max(0, Math.ceil((closesAt - Date.now()) / 1000));
+            const remaining = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+            const label = `Следующий раунд в ${timeLabel(state.round_closes_at)} · через ${remaining}`;
+            if (roundLabel.textContent !== label) roundLabel.textContent = label;
+        }
+
+        function openProfileForm(host, opener, joining) {
+            const profile = state.profile || {};
+            const knownGender = Object.hasOwn(genderLabels, profile.gender) ? profile.gender : '';
+            const [year, month, day] = String(profile.dob || '').split('-').map(Number);
+            if (joining && knownGender && year && month && day) {
+                lobbyAction('join', {...point});
+                return;
+            }
+            if (wrapper.querySelector('.dating-game-profile-completion')) return;
+
+            const form = element('form', '', 'dating-game-sheet dating-game-profile-completion');
+            form.setAttribute('aria-label', joining ? 'Вход в игру' : 'Мой профиль');
+            if (!joining) form.append(element('h3', 'Мой профиль'), element('p', profileVisibility));
+            const gender = !joining || !knownGender ? element('select') : null;
+            if (gender) {
+                gender.required = joining;
+                gender.append(new Option('Выберите', ''));
+                Object.entries(genderLabels).forEach(([value, name]) => gender.append(new Option(name, value)));
+                gender.value = knownGender;
+                form.append(field('Пол', gender));
+            }
+            const birthday = [];
+            if (!joining || !(year && month && day)) {
+                const dateFields = element('fieldset', '', 'dating-game-date-fields');
+                dateFields.append(element('legend', 'Дата рождения'));
+                for (const [label, value, limit] of [
+                    ['Год', year, new Date().getFullYear()],
+                    ['Месяц', month, 12],
+                    ['День', day, 31],
+                ]) {
+                    if (joining && value) {
+                        birthday.push(value);
+                        continue;
+                    }
+                    const input = element('input');
+                    input.type = 'number';
+                    input.inputMode = 'numeric';
+                    input.min = '1';
+                    input.max = String(limit);
+                    input.required = joining;
+                    input.value = value || '';
+                    dateFields.append(field(label, input));
+                    birthday.push(input);
+                }
+                form.append(dateFields);
+            }
+
+            const feedback = element('p');
+            feedback.setAttribute('role', 'status');
+            const close = () => {
+                form.remove();
+                opener.hidden = false;
+                opener.focus();
+            };
+            const save = button(joining ? 'Сохранить и войти' : 'Сохранить', () => {});
+            save.type = 'submit';
+            const cancel = button('Отмена', () => { if (!save.disabled && (!joining || !mutationCount)) close(); });
+            form.append(feedback, save, cancel);
+            form.addEventListener('submit', async event => {
                 event.preventDefault();
-                if (mutationCount) return;
-                if (!validPoint(point)) {
-                    pointFeedback.textContent = 'Сначала сохраните примерную точку на карте.';
+                if (save.disabled || (joining && (mutationCount || !validPoint(point)))) return;
+                const data = {};
+                if (gender && (joining || gender.value !== knownGender)) data.gender = gender.value || null;
+                if (birthday.length) {
+                    const parts = birthday.map(part => Number(part.value ?? part));
+                    if ((!parts[0] && (parts[1] || parts[2])) || (!parts[1] && parts[2])) {
+                        feedback.textContent = 'Для месяца укажите год, а для дня — год и месяц.';
+                        return;
+                    }
+                    const dob = parts.filter(Boolean).map((part, index) => String(part).padStart(index === 0 ? 4 : 2, '0')).join('-');
+                    if (joining || dob !== (profile.dob || '')) {
+                        if (!parts.every(Boolean)) {
+                            feedback.textContent = 'Укажите день, месяц и год рождения.';
+                            return;
+                        }
+                        data.dob = dob;
+                    }
+                }
+                if (joining) {
+                    lobbyAction('join', {...point, ...data});
                     return;
                 }
-                lobbyAction('join', {...point, age: Number(age.value), gender: gender.value});
+                if (!Object.keys(data).length) { close(); return; }
+                save.disabled = true;
+                cancel.disabled = true;
+                try {
+                    await saveProfileDetails(data);
+                    if (!active) return;
+                    await refresh();
+                    close();
+                    status.textContent = 'Профиль сохранён.';
+                } catch (error) {
+                    feedback.textContent = error?.message || 'Не удалось сохранить профиль. Попробуйте ещё раз.';
+                } finally {
+                    save.disabled = false;
+                    cancel.disabled = false;
+                }
             });
-            content.append(profileForm);
+            opener.hidden = true;
+            host.append(form);
+            (gender || birthday.find(part => typeof part !== 'number'))?.focus();
         }
 
         function filteredParticipants() {
@@ -296,7 +361,7 @@
             if (snapshot === lastMarkers) return;
             lastMarkers = snapshot;
             layers.clearLayers();
-            if (mode !== 'profile' && validPoint(point)) {
+            if (validPoint(point)) {
                 const icon = window.L.divIcon({
                     className: 'dating-game-pin dating-game-own-point',
                     html: element('span', 'Вы'), iconSize: [48, 48],
@@ -363,7 +428,6 @@
                     if (!active) return;
                     state.game_point = next;
                     point = next;
-                    if (pointFeedback) pointFeedback.textContent = 'Точка сохранена.';
                     drawMarkers();
                     close();
                 } catch {
@@ -438,8 +502,9 @@
                 const card = element('dialog', '', 'dating-card dating-game-person-dialog');
                 card.setAttribute('aria-label', 'Профиль участника');
                 card.addEventListener('close', () => { selectedPerson = undefined; });
-                card.append(element('h4', [person.pseudonym, genderLabels[person.gender], person.age].filter(Boolean).join(', ')),
-                    button(person.liked ? 'Убрать симпатию' : 'Симпатия', () => toggleLike(person)));
+                card.append(element('h4', [person.pseudonym, genderLabels[person.gender], person.age].filter(Boolean).join(', ')));
+                if (person.dob) card.append(element('p', 'Дата рождения ' + person.dob.split('-').reverse().join('.')));
+                card.append(button(person.liked ? 'Убрать симпатию' : 'Симпатия', () => toggleLike(person)));
                 for (const [label, url] of [['Профиль Telegram', person.telegram_profile_url], ['Профиль доверия', person.bot_profile_url]]) {
                     if (!url || !/^(?:tg:\/\/user\?id=\d+|https:\/\/(?:t\.me|telegram\.me)\/[\w+/-]+(?:\?[^\s]*)?)$/i.test(url)) continue;
                     const link = element('a', label);
@@ -530,6 +595,7 @@
         }
 
         function updateClock() {
+            if (mode === 'profile' && roundLabel) updateRoundLabel();
             if (!clockLabel) return;
             const seconds = countdownEnd ? Math.max(0, Math.ceil((countdownEnd - Date.now()) / 1000)) : 0;
             const label = seconds ? `Осталось ${seconds} с` : '';
@@ -556,13 +622,17 @@
             drawMarkers();
             const renderKey = JSON.stringify([mode, mode === 'profile' ? pair : state, selectedPerson]);
             if (renderKey === lastRender) {
-                if (mode === 'profile') roundLabel.textContent = 'Следующий раунд в ' + timeLabel(state.round_closes_at);
+                if (mode === 'profile') updateRoundLabel();
                 return;
             }
             lastRender = renderKey;
             clockLabel = undefined;
             content.replaceChildren();
             content.append(button('Мой район', locate));
+            if (saveProfileDetails) {
+                const editProfile = button('Мой профиль', () => openProfileForm(wrapper, editProfile, false));
+                content.append(editProfile);
+            }
             if (invite) content.append(button('Пригласить', invite));
             if (pair?.stage === 'closed') {
                 content.append(element('p', endMessages[pair.close_reason] || 'Встреча завершена.'));
@@ -586,7 +656,7 @@
             }
             if (mode === 'profile') {
                 renderProfile();
-                roundLabel.textContent = 'Следующий раунд в ' + timeLabel(state.round_closes_at);
+                updateRoundLabel();
                 if (!validPoint(point) && !requestedPointEditor && saveProfilePoint) {
                     requestedPointEditor = true;
                     Promise.resolve(previewInvite).then(() => {
