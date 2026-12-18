@@ -2443,7 +2443,7 @@
     trustArrows.id = 'groupTrustArrows';
     trustArrows.type = 'button';
     trustArrows.className = 'button secondary';
-    trustArrows.textContent = 'Стрелки доверия и недоверия';
+    trustArrows.textContent = 'Стрелки доверия';
     trustArrows.setAttribute('aria-pressed', 'true');
     trustArrows.addEventListener('click', function () {
       var shown = trustArrows.getAttribute('aria-pressed') !== 'true';

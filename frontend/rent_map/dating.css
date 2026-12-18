@@ -389,13 +389,33 @@ body.dating-standalone {
 }
 
 .dating-game-sheet button,
+.dating-game-person-dialog button,
 .dating-game-sheet input:not([type='checkbox']),
-.dating-game-sheet select {
+.dating-game-sheet select,
+.dating-game-person-dialog input:not([type='checkbox']),
+.dating-game-person-dialog select {
     min-height: 48px;
 }
 
 .dating-game-sheet button {
     margin: 0.15rem 0.3rem 0.15rem 0;
+}
+
+.dating-game-sheet-lobby,
+.dating-game-lobby-section {
+    display: contents;
+}
+
+.dating-game-lobby-control[hidden],
+dialog.dating-game-person-dialog:not([open]) {
+    display: none;
+}
+
+.dating-game-lobby-control:not([hidden]) {
+    display: block;
+    min-height: 48px;
+    margin-inline-start: auto;
+    margin-block-end: 4px;
 }
 
 .dating-game-profile .dating-game-profile-completion {
@@ -499,6 +519,7 @@ body.dating-standalone {
 }
 
 .dating-game-shared .dating-game-sheet,
+.dating-game-shared .dating-game-person-dialog,
 .dating-map-active .dating-panel .dating-toolbar,
 .dating-map-active .dating-panel .dating-status {
     pointer-events: auto;

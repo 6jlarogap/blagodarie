@@ -13,12 +13,17 @@ class Node {
         this.children = [];
         this.listeners = {};
         this.textContent = text;
-        this.classList = {add() {}};
+        this.classList = {add() {}, toggle() {}};
     }
 
     append(...children) {
         this.children.push(...children);
         for (const child of children) child.parentElement = this;
+    }
+    insertBefore(child, reference) {
+        const index = this.children.indexOf(reference);
+        this.children.splice(index < 0 ? this.children.length : index, 0, child);
+        child.parentElement = this;
     }
     replaceChildren(...children) { this.children = []; this.append(...children); }
     addEventListener(name, handler) { this.listeners[name] = handler; }
@@ -61,6 +66,9 @@ function fixture(initialState, shared = false, extra = {}) {
     const markers = [];
     const layer = {addTo: () => layer, on() {}, clearLayers() { markers.length = 0; }};
     const mapNode = new Node('div');
+    const profileControl = new Node('div');
+    const trustArrows = new Node('button', 'Стрелки доверия');
+    profileControl.append(trustArrows);
     let removed = false, layerRemoved = false, mapsCreated = 0;
     const map = {
         attributionControl: {setPrefix(prefix) { this.prefix = prefix; }},
@@ -94,7 +102,7 @@ function fixture(initialState, shared = false, extra = {}) {
     const body = new Node('body');
     const status = new Node('p');
     vm.runInNewContext(source, {window, navigator: {geolocation: {getCurrentPosition: callback => callback({coords: {latitude: 56, longitude: 38}})}},
-        document: {createElement: tag => new Node(tag)}, Option: class extends Node {
+        document: {createElement: tag => new Node(tag), getElementById: id => shared && id === 'groupTrustArrows' ? trustArrows : undefined}, Option: class extends Node {
             constructor(label, value) { super('option', label); this.value = value; }
         }});
     let push;
@@ -106,7 +114,7 @@ function fixture(initialState, shared = false, extra = {}) {
         }, subscribe: refresh => { push = refresh; }});
     const click = label => find(body, node => node.tagName === 'button' && node.textContent === label).listeners.click();
     const actions = () => calls.flatMap(([, , data]) => data ? [JSON.parse(JSON.stringify(data))] : []);
-    return {body, current: () => [...current], map, mapEvents, push, release, click, actions, calls, circles, markers, mapState: () => ({removed, layerRemoved, mapsCreated}), setState: next => { state = next; }};
+    return {body, current: () => [...current], map, mapEvents, push, release, click, actions, calls, circles, markers, profileControl, trustArrows, mapState: () => ({removed, layerRemoved, mapsCreated}), setState: next => { state = next; }};
 }
 
 test('shared map is reused and its game handlers and layer are removed on exit', async () => {
@@ -119,6 +127,35 @@ test('shared map is reused and its game handlers and layer are removed on exit',
     assert.deepEqual(game.mapState(), {removed: false, layerRemoved: true, mapsCreated: 0});
     assert.equal(game.mapEvents.dragstart, undefined);
     assert.equal(game.mapEvents.moveend, undefined);
+});
+
+
+test('shared map puts lobby above trust arrows and keeps profile, invite and closed result in its dialog', async () => {
+    const profileUrl = 'https://t.me/example_bot?start=profile_example';
+    const game = fixture({...round, joined: true, participants: [], pair: {stage: 'closed', close_reason: 'test_closed_reason', cancelled_profile_url: profileUrl}}, true,
+        {saveProfileDetails: async () => {}, invite: () => {}});
+    await settle();
+    const lobbyButton = game.profileControl.children.find(node => node.textContent === 'Лобби');
+    assert.ok(lobbyButton);
+    assert.equal(game.profileControl.children.indexOf(lobbyButton) + 1, game.profileControl.children.indexOf(game.trustArrows));
+    assert.equal(lobbyButton.hidden, false);
+    const lobby = find(game.body, node => node.tagName === 'dialog' && node.className === 'dating-card dating-game-person-dialog');
+    assert.ok(lobby);
+    assert.ok(find(lobby, node => node.textContent === 'Мой профиль'));
+    assert.ok(find(lobby, node => node.textContent === 'Пригласить'));
+    assert.ok(find(lobby, node => node.tagName === 'p'));
+    assert.equal(find(lobby, node => node.textContent === 'Профиль доверия в Telegram')?.href, profileUrl);
+    lobbyButton.listeners.click();
+    assert.equal(lobby.open, true);
+    find(lobby, node => node.textContent === 'Мой профиль').listeners.click();
+    assert.ok(find(lobby, node => node.className === 'dating-game-sheet dating-game-profile-completion'));
+    lobby.close();
+    assert.equal(find(lobby, node => node.className === 'dating-game-sheet dating-game-profile-completion'), undefined);
+    lobbyButton.listeners.click();
+    assert.equal(lobby.open, true);
+    assert.ok(find(lobby, node => node.textContent === 'Мой профиль'));
+    game.release();
+    assert.equal(game.profileControl.children.includes(lobbyButton), false);
 });
 
 test('missing point opens editor and cancelling returns without saving', async () => {

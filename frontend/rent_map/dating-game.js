@@ -39,13 +39,26 @@
     function mount({body, status, api, getMapCenter, subscribe, invitationToken, invite, saveProfilePoint, saveProfileDetails, sharedMap, onVisibleParticipants, onCancelPoint}) {
         const mapNode = sharedMap ? sharedMap.getContainer() : element('div', '', 'dating-game-map');
         const content = element('section', '', 'dating-game-sheet');
+        const trustArrows = sharedMap && document.getElementById('groupTrustArrows');
+        const lobby = element('dialog', '', 'dating-card dating-game-person-dialog');
+        const lobbyBody = element('div', '', 'dating-game-lobby-section');
+        const lobbyResult = element('div', '', 'dating-game-lobby-section');
+        const lobbyButton = button('Лобби', () => lobby.showModal());
+        lobby.setAttribute('aria-label', 'Лобби');
+        lobby.append(lobbyBody, lobbyResult);
+        if (trustArrows) {
+            appendGameActions(lobby, lobby);
+            lobbyButton.className = 'button secondary dating-game-lobby-control';
+            lobbyButton.hidden = true;
+            trustArrows.parentElement.insertBefore(lobbyButton, trustArrows);
+        }
         const marker = element('div', '', 'dating-game-crosshair');
         const entranceHint = element('p', 'Нажмите Пойти, отметьте симпатии - получите приглашение!');
         marker.setAttribute('aria-hidden', 'true');
         const wrapper = element('div', '', 'dating-game');
         if (sharedMap) wrapper.classList.add('dating-game-shared');
         else wrapper.append(mapNode);
-        wrapper.append(marker, content);
+        wrapper.append(marker, content, lobby);
         body.replaceChildren(wrapper);
 
         let state, map, layers, resizeObserver, unsubscribe, fallback, clock, active = true;
@@ -58,7 +71,6 @@
         let selectedPerson;
         const viewedPeople = new Set();
         let lobbyFilter = 'all', minAge = '', maxAge = '';
-        let lobbyOpen = false;
         let requestedPointEditor = false;
         let personClickTimer;
         let mode;
@@ -279,9 +291,11 @@
             const feedback = element('p');
             feedback.setAttribute('role', 'status');
             const close = () => {
+                if (!form.parentElement) return;
+                if (host === lobby) lobby.removeEventListener('close', close);
                 form.remove();
                 opener.hidden = false;
-                opener.focus();
+                if (host !== lobby || lobby.open) opener.focus();
             };
             const save = button(joining ? 'Сохранить и войти' : 'Сохранить', () => {});
             save.type = 'submit';
@@ -334,6 +348,7 @@
             });
             opener.hidden = true;
             host.append(form);
+            if (host === lobby) lobby.addEventListener('close', close, {once: true});
             (gender || birthday.find(part => typeof part !== 'number'))?.focus();
         }
 
@@ -454,11 +469,16 @@
             lobbyAction(liked ? 'like' : 'unlike', {person_id: person.person_id});
         }
 
+        function appendGameActions(host, profileHost) {
+            if (saveProfileDetails) {
+                const editProfile = button('Мой профиль', () => openProfileForm(profileHost, editProfile, false));
+                host.append(editProfile);
+            }
+            if (invite) host.append(button('Пригласить', invite));
+        }
+
         function renderLobby() {
             const participants = state.participants || [];
-            const lobby = element('dialog', '', 'dating-card dating-game-person-dialog');
-            lobby.setAttribute('aria-label', 'Лобби');
-            lobby.addEventListener('close', () => { lobbyOpen = false; });
             const filter = element('select');
             [['all', 'Все'], ['new', 'Новые'], ['liked', 'Симпатии']].forEach(([value, label]) => filter.append(new Option(label, value)));
             filter.value = lobbyFilter;
@@ -481,13 +501,13 @@
             ageTo.addEventListener('change', changeFilter);
             const dismiss = button('×', () => lobby.close());
             dismiss.setAttribute('aria-label', 'Закрыть лобби');
-            lobby.append(dismiss, element('h3', 'Лобби'), element('p', 'До ' + timeLabel(state.round_closes_at)),
+            const children = [dismiss, element('h3', 'Лобби'), element('p', 'До ' + timeLabel(state.round_closes_at)),
                 field('Показывать', filter), field('Возраст от', ageFrom), field('Возраст до', ageTo),
                 element('p', participants.length ? 'Откройте карточку участника на карте.' : 'Пока нет других участников.'),
                 button('Выйти из лобби', () => lobbyAction('leave')),
-                button('Закрыть', () => lobby.close()));
-            content.append(button('Лобби', () => { lobbyOpen = true; lobby.showModal(); }), lobby);
-            if (lobbyOpen) lobby.showModal();
+                button('Закрыть', () => lobby.close())];
+            lobbyBody.replaceChildren(...children);
+            if (!trustArrows) content.append(lobbyButton);
             const person = participants.find(candidate => candidate.person_id === selectedPerson);
             if (person) {
                 const card = element('dialog', '', 'dating-card dating-game-person-dialog');
@@ -619,13 +639,16 @@
             lastRender = renderKey;
             clockLabel = undefined;
             content.replaceChildren();
-            if (saveProfileDetails) {
-                const editProfile = button('Мой профиль', () => openProfileForm(wrapper, editProfile, false));
-                content.append(editProfile);
+            if (trustArrows) {
+                lobbyButton.hidden = mode !== 'lobby';
+                content.classList.toggle('dating-game-sheet-lobby', mode === 'lobby');
             }
-            if (invite) content.append(button('Пригласить', invite));
+            if (mode !== 'lobby' && lobby.open) lobby.close();
+            if (mode !== 'lobby' || !trustArrows) appendGameActions(content, wrapper);
+            lobbyResult.replaceChildren();
+            const result = mode === 'lobby' && trustArrows ? lobbyResult : content;
             if (pair?.stage === 'closed') {
-                content.append(element('p', endMessages[pair.close_reason] || 'Встреча завершена.'));
+                result.append(element('p', endMessages[pair.close_reason] || 'Встреча завершена.'));
                 if (/^https:\/\/(?:t\.me|telegram\.me)\/[\w+/-]+(?:\?[^\s]*)?$/i.test(pair.cancelled_profile_url || '')) {
                     const profile = element('a', 'Профиль доверия в Telegram');
                     profile.href = pair.cancelled_profile_url;
@@ -641,7 +664,7 @@
                             // Keep browser navigation available.
                         }
                     });
-                    content.append(profile);
+                    result.append(profile);
                 }
             }
             if (mode === 'profile') {
@@ -671,6 +694,7 @@
         }, 200);
         return () => {
             active = false;
+            if (trustArrows) lobbyButton.remove();
             body.replaceChildren();
             unsubscribe?.();
             resizeObserver?.disconnect();
