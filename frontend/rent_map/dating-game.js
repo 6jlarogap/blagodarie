@@ -48,6 +48,7 @@
         lobby.append(lobbyBody, lobbyResult);
         if (trustArrows) {
             appendGameActions(lobby, lobby);
+            content.classList.add('dating-game-sheet-lobby');
             lobbyButton.className = 'button secondary dating-game-lobby-control';
             lobbyButton.hidden = true;
             trustArrows.parentElement.insertBefore(lobbyButton, trustArrows);
@@ -215,21 +216,23 @@
 
         const profileVisibility = 'Другие участники увидят ваш пол, дату рождения, возраст в полных годах и примерную точку на карте.';
 
-        function renderProfile() {
-            if (profileForm) { content.append(profileForm); return; }
+        function renderProfile(result) {
+            if (profileForm) { result.append(profileForm); return; }
             profileForm = element('section', '', 'dating-game-profile');
             roundLabel = element('p');
             const join = button('Пойти', () => {
                 if (mutationCount || !validPoint(point)) return;
-                openProfileForm(profileForm, join, true);
+                openProfileForm(trustArrows ? lobby : profileForm, join, true);
             });
-            if (onCancelPoint) {
+            if (onCancelPoint && !trustArrows) {
                 const dismiss = button('×', onCancelPoint);
                 dismiss.setAttribute('aria-label', 'Закрыть вход в игру');
                 profileForm.append(dismiss);
             }
-            profileForm.append(roundLabel, entranceHint, join);
-            content.append(profileForm);
+            profileForm.append(roundLabel, entranceHint);
+            if (trustArrows) profileForm.append(button('Закрыть', () => lobby.close()));
+            profileForm.append(join);
+            result.append(profileForm);
         }
 
         function updateRoundLabel() {
@@ -423,6 +426,7 @@
             const close = () => {
                 editor.remove();
                 content.hidden = false;
+                if (trustArrows) lobbyButton.hidden = mode === 'pair';
                 marker.textContent = mode === 'pair' && ['place', 'time'].includes(state.pair.stage) ? pairSigns[state.pair.my_symbol] : '';
             };
             const save = button('Сохранить', async () => {
@@ -447,6 +451,10 @@
                 if (!validPoint(point)) onCancelPoint?.();
             });
             editor.append(element('p', 'Передвиньте карту, чтобы метка оказалась над вашей точкой.'), feedback, save, cancel);
+            if (trustArrows) {
+                if (lobby.open) lobby.close();
+                lobbyButton.hidden = true;
+            }
             content.hidden = true;
             wrapper.append(editor);
             marker.textContent = '📍';
@@ -615,7 +623,9 @@
 
         function render() {
             const pair = state.pair;
+            const previousMode = mode;
             mode = pair && pair.stage !== 'closed' ? 'pair' : state.joined ? 'lobby' : 'profile';
+            const showLobbyControl = trustArrows && mode !== 'pair';
             if (pair?.stage !== lastStage) {
                 lastStage = pair?.stage;
                 selectedSlots = undefined;
@@ -640,13 +650,14 @@
             clockLabel = undefined;
             content.replaceChildren();
             if (trustArrows) {
-                lobbyButton.hidden = mode !== 'lobby';
-                content.classList.toggle('dating-game-sheet-lobby', mode === 'lobby');
+                lobbyButton.hidden = !showLobbyControl || content.hidden === true;
+                content.classList.toggle('dating-game-sheet-lobby', showLobbyControl);
             }
-            if (mode !== 'lobby' && lobby.open) lobby.close();
-            if (mode !== 'lobby' || !trustArrows) appendGameActions(content, wrapper);
+            if (lobby.open && previousMode !== mode) lobby.close();
+            if (!showLobbyControl) appendGameActions(content, wrapper);
+            if (mode !== 'lobby') lobbyBody.replaceChildren();
             lobbyResult.replaceChildren();
-            const result = mode === 'lobby' && trustArrows ? lobbyResult : content;
+            const result = showLobbyControl ? lobbyResult : content;
             if (pair?.stage === 'closed') {
                 result.append(element('p', endMessages[pair.close_reason] || 'Встреча завершена.'));
                 if (/^https:\/\/(?:t\.me|telegram\.me)\/[\w+/-]+(?:\?[^\s]*)?$/i.test(pair.cancelled_profile_url || '')) {
@@ -668,7 +679,7 @@
                 }
             }
             if (mode === 'profile') {
-                renderProfile();
+                renderProfile(result);
                 updateRoundLabel();
                 if (!validPoint(point) && !requestedPointEditor && saveProfilePoint) {
                     requestedPointEditor = true;
@@ -681,7 +692,7 @@
         }
 
         initMap();
-        content.append(element('p', 'Открываем игру…'));
+        (trustArrows ? lobbyResult : content).append(element('p', 'Открываем игру…'));
         refresh();
         unsubscribe = subscribe?.(refresh);
         fallback = window.setInterval(refresh, 5000);

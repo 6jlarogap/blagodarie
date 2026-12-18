@@ -94,14 +94,14 @@ function fixture(initialState, shared = false, extra = {}) {
             }, circleMarker: () => layer, divIcon: value => value,
             circle: (point, options) => { circles.push([[...point], options.radius]); return layer; }},
         requestAnimationFrame: callback => callback(),
-        setInterval() {},
+        setInterval: extra.setInterval || (() => {}),
         clearInterval() {},
         setTimeout, clearTimeout,
         confirm: () => true
     };
     const body = new Node('body');
     const status = new Node('p');
-    vm.runInNewContext(source, {window, navigator: {geolocation: {getCurrentPosition: callback => callback({coords: {latitude: 56, longitude: 38}})}},
+    vm.runInNewContext(source, {window, Date: extra.Date || Date, navigator: {geolocation: {getCurrentPosition: callback => callback({coords: {latitude: 56, longitude: 38}})}},
         document: {createElement: tag => new Node(tag), getElementById: id => shared && id === 'groupTrustArrows' ? trustArrows : undefined}, Option: class extends Node {
             constructor(label, value) { super('option', label); this.value = value; }
         }});
@@ -340,6 +340,62 @@ test('uses the group map Leaflet link and retains OpenStreetMap attribution', as
         '<a href="https://leafletjs.com" target="_blank" rel="noopener">Leaflet</a>');
     assert.match(game.map.tileAttribution, /openstreetmap\.org\/copyright/);
     game.release();
+});
+
+test('a shared map opens before joining and uses the lobby for the countdown and entry form', async () => {
+    let now = Date.parse(round.round_closes_at) - 90_000;
+    let tick;
+    const savedPoint = {latitude: 55, longitude: 37};
+    const entry = {...round, game_point: savedPoint, profile: {gender: 'female', dob: '1996-04'}};
+    const game = fixture(entry, true, {
+        Date: class extends Date { static now() { return now; } },
+        setInterval(callback, delay) { if (delay === 200) tick = callback; },
+        saveProfileDetails: async () => {},
+        invite: () => {},
+    });
+    await settle();
+    const lobbyButton = game.profileControl.children.find(node => node.textContent === 'Лобби');
+    const lobby = find(game.body, node => node.tagName === 'dialog');
+    const sheet = find(game.body, node => node.className === 'dating-game-sheet');
+    assert.equal(lobbyButton.hidden, false);
+    assert.equal(game.profileControl.children[game.profileControl.children.indexOf(lobbyButton) + 1], game.trustArrows);
+    assert.ok(!lobby.open);
+    assert.deepEqual(sheet.children, []);
+    assert.deepEqual(game.actions(), []);
+
+    lobbyButton.listeners.click();
+    assert.equal(lobby.open, true);
+    assert.ok(find(lobby, node => node.textContent.startsWith('Нажмите Пойти')));
+    for (const label of ['Мой профиль', 'Пригласить', 'Закрыть', 'Пойти']) {
+        assert.ok(find(lobby, node => node.tagName === 'button' && node.textContent === label));
+    }
+    const countdown = find(lobby, node => node.textContent.startsWith('Следующий раунд'));
+    assert.match(countdown.textContent, /через 1:30$/);
+    now += 1_000;
+    tick();
+    assert.match(countdown.textContent, /через 1:29$/);
+
+    game.click('Пойти');
+    assert.ok(find(lobby, node => node.tagName === 'form'));
+    game.click('Закрыть');
+    assert.equal(lobby.open, false);
+    assert.equal(find(lobby, node => node.tagName === 'form'), undefined);
+    assert.deepEqual(game.actions(), []);
+
+    lobbyButton.listeners.click();
+    game.click('Пойти');
+    const form = find(lobby, node => node.tagName === 'form');
+    find(form, node => node.tagName === 'input').value = '23';
+    game.setState({...entry, joined: true});
+    form.listeners.submit({preventDefault() {}});
+    await settle();
+    assert.deepEqual(game.actions(), [{action: 'join', round_closes_at: round.round_closes_at, ...savedPoint, dob: '1996-04-23'}]);
+    assert.equal(lobby.open, false);
+    assert.equal(find(lobby, node => node.tagName === 'form'), undefined);
+    assert.equal(find(lobby, node => node.textContent === 'Пойти'), undefined);
+    assert.equal(lobbyButton.hidden, false);
+    game.release();
+    assert.equal(game.profileControl.children.includes(lobbyButton), false);
 });
 
 test('a QR arrival saves the point separately and joins with only missing main profile fields', async () => {
