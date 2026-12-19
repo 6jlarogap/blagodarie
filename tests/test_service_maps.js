@@ -1501,15 +1501,15 @@ async function groupOffersTest() {
   });
   await page.start();
   assert.equal(calls.filter(call => call.path === '/api/service/map').length, 0);
-  await page.get('groupOffers').trigger('click');
+  await page.get('groupEvening').trigger('click');
   assert.equal(calls.find(call => call.path === '/api/service/map').options.params.group_chat_id, '-123');
   assert.ok(page.map.markers.some(marker => marker.options.title === 'Offer'));
   assert.ok(!page.map.markers.some(marker => marker.options.title === 'Person'));
   await page.get('groupPeople').trigger('click');
   assert.ok(page.map.markers.some(marker => marker.options.title === 'Person'));
   assert.ok(!page.map.markers.some(marker => marker.options.title === 'Offer'));
-  await page.get('groupOffers').trigger('click');
-  assert.equal(calls.filter(call => call.path === '/api/service/map').length, 1);
+  await page.get('groupEvening').trigger('click');
+  assert.equal(calls.filter(call => call.path === '/api/service/map').length, 2);
   await page.get('groupGraphLink').trigger('click', { preventDefault() {} });
   await page.get('groupSphereMenuButton').trigger('click');
   assert.equal(page.get('groupSphereCurrent').getAttribute('aria-current'), 'true');
@@ -1529,7 +1529,7 @@ async function groupLateOffersTest() {
     return { ok: true, data: {} };
   });
   await page.start();
-  const loading = page.get('groupOffers').trigger('click');
+  const loading = page.get('groupEvening').trigger('click');
   await page.get('groupPeople').trigger('click');
   finish({ ok: true, data: { offers: [{ title: 'Offer', latitude: 4, longitude: 5 }], next_page: null } });
   await loading;
@@ -1548,7 +1548,7 @@ async function groupLegacyOfferTest() {
     return { ok: true, data: {} };
   });
   await page.start();
-  await page.get('groupOffers').trigger('click');
+  await page.get('groupEvening').trigger('click');
   const popup = page.map.markers.find(marker => marker.options.title === '<Legacy>').popup.children[0];
   assert.equal(popup.children[0].textContent, '<Legacy>');
   assert.equal(popup.children[1].href, 'https://t.me/DoveraBot?start=offer-legacy-id');

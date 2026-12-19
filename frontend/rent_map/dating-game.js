@@ -51,7 +51,6 @@
             appendGameActions(lobby, lobby);
             content.classList.add('dating-game-sheet-lobby');
             lobbyButton.className = 'button secondary dating-game-lobby-control';
-            lobbyButton.hidden = true;
             trustArrows.parentElement.insertBefore(lobbyButton, trustArrows);
         }
         const marker = element('div', '', 'dating-game-crosshair');

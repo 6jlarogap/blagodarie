@@ -64,7 +64,6 @@
         inviteStatus.setAttribute('role', 'status');
         dialogHeading.id = 'dating-invite-heading';
         dialog.setAttribute('aria-labelledby', dialogHeading.id);
-        toolbar.append(element('h2', 'Знакомства'));
         panel.append(toolbar, status, body);
         dialog.append(dialogHeading, inviteBody, inviteStatus, button('Закрыть', () => dialog.close()));
         document.body.append(panel, dialog);
