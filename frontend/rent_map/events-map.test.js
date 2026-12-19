@@ -16,11 +16,12 @@ test('switching from people to events fits the first set of event bounds', async
   const pressed = { getAttribute: () => 'true', setAttribute() {} };
   const bounds = [[55, 37], [56, 38]];
   const fitted = [];
+  const groupFit = { hidden: true };
   const context = {
-    state: { auth: { auth_token: 'token' }, serviceMarkers: [], markers: {},
-      map: { fitBounds: value => fitted.push(value) } },
+    state: { auth: { auth_token: 'token' }, serviceMarkers: [], markers: {} },
     el: { groupPeople: pressed, groupEvening: pressed, groupMapFilters: {}, profilePointEdit: {} },
-    $: () => ({}), leaveEvening() {}, closeGroupMenu() {}, renderServiceOwnPoint() {},
+    $: id => id === 'groupFit' ? groupFit : {}, leaveEvening() {}, closeGroupMenu() {}, renderServiceOwnPoint() {},
+    withServiceOwnPoint: points => points, fitMapPoints: points => fitted.push(points),
     eveningControls() {}, setMapStatus() {},
     eveningActive: false, groupOffersActive: false, eveningFitDone: true, eveningBounds: [],
   };
@@ -29,6 +30,10 @@ test('switching from people to events fits the first set of event bounds', async
   await vm.runInNewContext(
     section('async function openEvening(', "el.groupEvening.addEventListener('click', openEvening);") +
       'openEvening();', context);
+  assert.deepEqual(fitted, [bounds]);
+  assert.equal(groupFit.hidden, false);
+  context.fitEveningBounds([]);
+  assert.equal(groupFit.hidden, true);
   assert.deepEqual(fitted, [bounds]);
 });
 

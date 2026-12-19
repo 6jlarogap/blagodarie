@@ -1188,7 +1188,8 @@ h2 {
   margin: 6px 0 0 auto;
   pointer-events: auto;
 }
-.group-map-filters > select[hidden] { display: none; }
+.group-map-filters > select[hidden],
+.group-map-filter-options > select[hidden] { display: none; }
 .dating-map-active .group-map-filters:not(.dating-map-filters) {
   display: none;
 }
@@ -1426,6 +1427,7 @@ h2 {
 .group-map-mode .dating-game .leaflet-control-zoom a,
 .group-map-mode .map-pane .leaflet-control-zoom a,
 .group-map-mode #groupFit { width: 48px; height: 48px; line-height: 48px; }
+#groupFit[hidden] { display: none; }
 .group-map-mode #groupFit:not([hidden]) {
   display: flex;
   align-items: center;
