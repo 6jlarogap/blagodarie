@@ -1189,6 +1189,10 @@ h2 {
   pointer-events: auto;
 }
 .group-map-filters > select[hidden] { display: none; }
+.dating-map-active .group-map-filters:not(.dating-map-filters) {
+  display: none;
+}
+
 .group-map-sources summary {
   width: fit-content;
   min-width: 48px;
@@ -1208,11 +1212,35 @@ h2 {
   outline-offset: 2px;
 }
 
+.group-map-sources summary.filters-active::after {
+  content: '';
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-inline-start: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  vertical-align: middle;
+}
+
 .group-map-filter-options {
   max-height: min(38dvh, 320px);
   overflow-y: auto;
   overscroll-behavior: contain;
   padding-block: 4px;
+  pointer-events: auto;
+}
+
+.group-map-filter-options > :is(select, button):not([hidden]) {
+  display: block;
+  min-height: 48px;
+  max-width: 100%;
+  margin: 4px 0 0 auto;
+}
+
+.dating-map-filters .group-map-filter-options :is(select, input) {
+  min-height: 48px;
+  max-width: 7rem;
 }
 
 .group-map-sources .group-map-filter-options p {

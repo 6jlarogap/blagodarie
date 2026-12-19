@@ -85,12 +85,14 @@
             onClose?.(camera, restoreTab !== false);
         }
 
+        const filters = {category: 'all', minAge: '', maxAge: ''};
+
         function open() {
             panel.hidden = false;
             if (releaseGame) return;
             status.textContent = '';
             releaseGame = window.datingGame.mount({body, status, api, getMapCenter, subscribe, invitationToken, openProfilePointPicker, ownPointPopup, saveProfileDetails, sharedMap, hostOwnMarker, onVisibleParticipants, onCancelPoint,
-                invite: () => openInvitation()});
+                filters, invite: () => openInvitation()});
         }
 
         function openInviteOnly(openGame = open) {

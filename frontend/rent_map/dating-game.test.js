@@ -28,7 +28,14 @@ class Node {
     replaceChildren(...children) { this.children = []; this.append(...children); }
     addEventListener(name, handler) { this.listeners[name] = handler; }
     removeEventListener(name) { delete this.listeners[name]; }
-    setAttribute() {}
+    setAttribute(name, value) {
+        this.attributes ??= {};
+        this.attributes[name] = value;
+    }
+
+    getAttribute(name) {
+        return this.attributes?.[name] ?? null;
+    }
     showModal() { this.open = true; }
     close() { this.open = false; this.listeners.close?.(); }
 
@@ -279,7 +286,8 @@ test('lobby filters only change displayed participants', async () => {
         {person_id: 1, latitude: 55, longitude: 37, age: 25, liked: true},
         {person_id: 2, latitude: 56, longitude: 38, age: 45, liked: false},
     ];
-    const game = fixture({...round, joined: true, participants});
+    const filters = {category: 'all', minAge: '', maxAge: ''};
+    const game = fixture({...round, joined: true, participants}, false, {filters});
     await settle();
     assert.equal(game.markers.length, 2);
     let filter = find(game.body, node => node.tagName === 'select');
@@ -295,8 +303,18 @@ test('lobby filters only change displayed participants', async () => {
     ages[0].value = '30';
     ages[0].listeners.change();
     assert.equal(game.markers.length, 1);
+    assert.equal(find(game.body, node => node.tagName === 'summary').getAttribute('aria-label'), 'Фильтры, есть активные');
     assert.deepEqual(game.actions(), []);
     game.release();
+
+    const reopened = fixture({...round, joined: true, participants}, false, {filters});
+    await settle();
+    assert.equal(reopened.markers.length, 1);
+    reopened.click('Сбросить');
+    assert.equal(reopened.markers.length, 2);
+    assert.equal(find(reopened.body, node => node.tagName === 'summary').getAttribute('aria-label'), 'Фильтры');
+    assert.deepEqual(reopened.actions(), []);
+    reopened.release();
 });
 test('shared own card opens picker, saves and cleans up', async () => {
     let picker, edit, cleaned = 0;

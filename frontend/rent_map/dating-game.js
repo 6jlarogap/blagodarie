@@ -36,7 +36,8 @@
         return new Date(value).toLocaleString('ru-RU', {day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'});
     }
 
-    function mount({body, status, api, getMapCenter, subscribe, invitationToken, invite, openProfilePointPicker, ownPointPopup, saveProfileDetails, sharedMap, hostOwnMarker, onVisibleParticipants, onCancelPoint}) {
+    function mount({body, status, api, getMapCenter, subscribe, invitationToken, invite, openProfilePointPicker, ownPointPopup, saveProfileDetails, sharedMap, hostOwnMarker, onVisibleParticipants, onCancelPoint,
+        filters = {category: 'all', minAge: '', maxAge: ''}}) {
         const mapNode = sharedMap ? sharedMap.getContainer() : element('div', '', 'dating-game-map');
         const content = element('section', '', 'dating-game-sheet');
         const trustArrows = sharedMap && document.getElementById('groupTrustArrows');
@@ -70,7 +71,14 @@
         let point;
         let dragPair;
         let selectedPerson;
-        let lobbyFilter = 'all', minAge = '', maxAge = '';
+        let lobbyFilter = filters.category, minAge = filters.minAge, maxAge = filters.maxAge;
+        const filtersHost = element('div', '', 'group-map-filters dating-map-filters');
+        const filtersPanel = element('details', '', 'group-map-sources');
+        const filterToggle = element('summary', 'Фильтры');
+        const filtersOptions = element('div', '', 'group-map-filter-options');
+        filtersPanel.append(filterToggle, filtersOptions);
+        filtersHost.append(filtersPanel);
+        buildFilters();
         let closePointPicker;
         let requestedPointEditor = false;
         let personClickTimer;
@@ -455,8 +463,7 @@
             if (invite) host.append(button('Пригласить', invite));
         }
 
-        function renderLobby() {
-            const participants = state.participants || [];
+        function buildFilters() {
             const filter = element('select');
             [['all', 'Все'], ['new', 'Новые'], ['liked', 'Симпатии']].forEach(([value, label]) => filter.append(new Option(label, value)));
             filter.value = lobbyFilter;
@@ -467,20 +474,37 @@
             ageFrom.value = minAge;
             ageTo.value = maxAge;
             function changeFilter() {
-                lobbyFilter = filter.value;
-                minAge = ageFrom.value;
-                maxAge = ageTo.value;
-                lastRender = undefined;
-                lastMarkers = undefined;
-                render();
+                filters.category = lobbyFilter = filter.value;
+                filters.minAge = minAge = ageFrom.value;
+                filters.maxAge = maxAge = ageTo.value;
+                const filterActive = lobbyFilter !== 'all' || Boolean(minAge || maxAge);
+                filterToggle.classList.toggle('filters-active', filterActive);
+                filterToggle.setAttribute('aria-label', filterActive ? 'Фильтры, есть активные' : 'Фильтры');
+                if (state) {
+                    lastRender = undefined;
+                    lastMarkers = undefined;
+                    render();
+                }
             }
             filter.addEventListener('change', changeFilter);
             ageFrom.addEventListener('change', changeFilter);
             ageTo.addEventListener('change', changeFilter);
+            const reset = button('Сбросить', () => {
+                filter.value = 'all';
+                ageFrom.value = ageTo.value = '';
+                changeFilter();
+            });
+            reset.className = 'button secondary';
+            filtersOptions.append(field('Показывать', filter), field('Возраст от', ageFrom),
+                field('Возраст до', ageTo), reset);
+            changeFilter();
+        }
+
+        function renderLobby() {
+            const participants = state.participants || [];
             const dismiss = button('×', () => lobby.close());
             dismiss.setAttribute('aria-label', 'Закрыть лобби');
             const children = [dismiss, element('h3', 'Лобби'), element('p', 'До ' + timeLabel(state.round_closes_at)),
-                field('Показывать', filter), field('Возраст от', ageFrom), field('Возраст до', ageTo),
                 element('p', participants.length ? 'Откройте карточку участника на карте.' : 'Пока нет других участников.'),
                 button('Выйти из лобби', () => lobbyAction('leave')),
                 button('Закрыть', () => lobby.close())];
@@ -625,6 +649,12 @@
             }
             if (lobby.open && previousMode !== mode) lobby.close();
             if (!showLobbyControl) appendGameActions(content, wrapper);
+            if (mode === 'lobby') {
+                if (!filtersHost.parentElement) (trustArrows ? trustArrows.parentElement : wrapper).append(filtersHost);
+            } else {
+                filtersPanel.open = false;
+                if (filtersHost.parentElement) filtersHost.remove();
+            }
             if (mode !== 'lobby') lobbyBody.replaceChildren();
             lobbyResult.replaceChildren();
             const result = showLobbyControl ? lobbyResult : content;
@@ -677,6 +707,7 @@
             active = false;
             closePointPicker?.();
             if (trustArrows) lobbyButton.remove();
+            if (filtersHost.parentElement) filtersHost.remove();
             body.replaceChildren();
             unsubscribe?.();
             resizeObserver?.disconnect();

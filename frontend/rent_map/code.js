@@ -2630,13 +2630,37 @@
       fitEveningBounds(eveningBounds);
     };
     el.meetupFilter = meetupFilter;
-    meetupFilter.addEventListener('change', function () {
+    function applyMeetupFilter() {
       meetupResult.hidden = true;
       renderServiceOwnPoint();
       return reloadMeetupSelection();
-    });
+    }
+    meetupFilter.addEventListener('change', applyMeetupFilter);
     meetupOwnStatus.addEventListener('change', reloadMeetupSelection);
     meetupFilter.hidden = meetupOwnStatus.hidden = true;
+    var eventFilters = document.createElement('details');
+    eventFilters.className = 'group-map-sources';
+    eventFilters.hidden = true;
+    var eventFilterToggle = document.createElement('summary');
+    eventFilterToggle.textContent = 'Фильтры';
+    var eventFilterOptions = document.createElement('div');
+    eventFilterOptions.className = 'group-map-filter-options';
+    var eventReset = document.createElement('button');
+    eventReset.className = 'button secondary';
+    eventReset.textContent = 'Сбросить';
+    eventReset.addEventListener('click', function () {
+      meetupFilter.value = meetupOwnStatus.value = 'all';
+      applyMeetupFilter();
+    });
+    eventFilterOptions.append(meetupFilter, meetupOwnStatus, eventReset);
+    eventFilters.append(eventFilterToggle, eventFilterOptions);
+    function setActiveFilter(toggle, active) {
+      toggle.classList.toggle('filters-active', active);
+      toggle.setAttribute('aria-label', active ? 'Фильтры, есть активные' : 'Фильтры');
+    }
+    function updateEventFilterToggle() {
+      setActiveFilter(eventFilterToggle, meetupFilter.value !== 'all');
+    }
 
     var eveningActive = false, eveningBotUsername = '';
     var eveningMarkers = [], eveningTimer, eveningRequest = 0, eveningOwn = false, eveningOwnCoords = null, eveningBot;
@@ -2807,8 +2831,11 @@
       meetupAdd.hidden = !eventsActive || !authenticated;
       if (!eventsActive) meetupResult.hidden = true;
       var mine = meetupFilter.value === 'mine';
-      meetupFilter.hidden = !eventsActive || !authenticated;
+      eventFilters.hidden = !eventsActive || !authenticated;
+      if (eventFilters.hidden) eventFilters.open = false;
+      meetupFilter.hidden = eventFilters.hidden;
       meetupOwnStatus.hidden = meetupFilter.hidden || !mine;
+      updateEventFilterToggle();
       meetupGo.hidden = !eventsActive || !meetupData || mine;
     }
 
@@ -3520,6 +3547,7 @@
       state.groupEveningVisible = true;
       eveningFitDone = !fromPeople || groupOffersActive;
       el.groupMapFilters.hidden = true;
+      el.groupMapFilters.open = false;
       el.profilePointEdit.hidden = Boolean(state.serviceOwnPoint) || !state.auth || !state.auth.auth_token;
       renderServiceOwnPoint();
       el.groupPeople.setAttribute('aria-pressed', 'false');
@@ -3656,6 +3684,7 @@
       el.groupDating.click();
     }
     state.groupScope = hasSource ? 'source' : personalEntry && auth && auth.auth_token ? 'personal' : groupCard ? 'mine' : 'all';
+    var initialScope = state.groupScope;
     state.groupSourceParams = { filters: '1' };
     var sources = document.createElement('details');
     sources.className = 'group-map-sources';
@@ -3663,26 +3692,27 @@
     el.groupMapFilters = sources;
     var summary = document.createElement('summary');
     el.groupMapFilterToggle = summary;
-    summary.setAttribute('aria-live', 'polite');
+    summary.textContent = 'Фильтры';
     var visibleCount;
+    var filterCount = document.createElement('p');
+    filterCount.setAttribute('aria-live', 'polite');
     function renderSummary() {
-      var count = visibleCount;
-      var title = (sources.open ? 'Свернуть' : 'Фильтр') +
-        (count === undefined ? '' : ' (' + count + ')');
-      if (summary.textContent !== title) summary.textContent = title;
+      setActiveFilter(summary, state.groupScope !== initialScope);
+      filterCount.hidden = visibleCount === undefined;
+      filterCount.textContent = visibleCount === undefined ? '' : 'Точки: ' + visibleCount;
     }
     renderSummary();
     sources.appendChild(summary);
-    sources.addEventListener('toggle', renderSummary);
     var filterOptions = document.createElement('div');
     filterOptions.className = 'group-map-filter-options';
+    filterOptions.appendChild(filterCount);
     sources.appendChild(filterOptions);
     var groupOptions = document.createElement('div');
     groupOptions.className = 'group-map-source-groups';
     var displayedScope = state.groupScope;
     var displayedParams = state.groupSourceParams;
     var selection = 0;
-    var launchGroupId = chatId;
+    var launchGroupId = String(chatId || '');
     eveningControls();
     var groupList = '';
     var optionLabels = new Map();
@@ -3753,12 +3783,13 @@
         sourceCheckbox(id, title, groupOptions, checkedGroups.includes(id));
       });
     };
-    sources.addEventListener('change', async function () {
+    async function applyGroupFilters(reset) {
       var request = ++selection;
       var groupIds = checkedValues(groupOptions);
       var modes = checkedValues(scopeOptions);
-      state.groupScope = 'custom';
-      state.groupSourceParams = { filters: '1', sources: modes.join(','), group_ids: groupIds.join(',') };
+      state.groupScope = reset ? initialScope : 'custom';
+      state.groupSourceParams = reset ? { filters: '1' } : { filters: '1', sources: modes.join(','), group_ids: groupIds.join(',') };
+      renderSummary();
       var groupLoad = loadGroupPoints(!eveningActive);
       eveningControls();
       var loaded = await groupLoad;
@@ -3774,13 +3805,23 @@
           (displayedParams.sources + ',' + displayedParams.group_ids).split(',') :
           [displayedScope === 'source' ? launchGroupId : displayedScope];
         sources.querySelectorAll('input').forEach(function (input) { input.checked = displayed.includes(input.value); });
+        renderSummary();
       }
+    }
+    sources.addEventListener('change', function () { return applyGroupFilters(false); });
+    var groupReset = document.createElement('button');
+    groupReset.className = 'button secondary';
+    groupReset.textContent = 'Сбросить';
+    groupReset.addEventListener('click', function () {
+      filterOptions.querySelectorAll('input').forEach(function (input) {
+        input.checked = input.value === (initialScope === 'source' ? launchGroupId : initialScope);
+      });
+      return applyGroupFilters(true);
     });
+    filterOptions.appendChild(groupReset);
     var filters = document.createElement('div');
     filters.className = 'group-map-filters';
-    filters.appendChild(sources);
-    filters.appendChild(meetupFilter);
-    filters.appendChild(meetupOwnStatus);
+    filters.append(sources, eventFilters);
     document.body.appendChild(filters);
     el.groupPointsRetry.addEventListener('click', function () { return loadGroupPoints(true); });
     if (!state.map) { el.groupLoadProgress.hidden = true; setMapError('Карта недоступна. Откройте карту повторно.'); return; }
