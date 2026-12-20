@@ -91,6 +91,11 @@
     cursor: pointer;
 }
 
+.dating-panel button[hidden],
+.dating-dialog button[hidden] {
+    display: none;
+}
+
 .dating-panel button:focus-visible,
 .dating-dialog button:focus-visible,
 .dating-invite-button:focus-visible,
@@ -100,7 +105,8 @@
 }
 
 .dating-panel .dating-invite-button,
-.dating-invite-button {
+.dating-invite-button,
+.dating-panel .dating-game-join {
     color: #fff;
     background: #24674d;
     border-color: #24674d;
@@ -155,8 +161,8 @@
     padding: 6px 10px;
     border: 1px solid var(--dating-edge);
     border-radius: 8px;
-    background: #fff;
-    color: inherit;
+    background: var(--tg-theme-bg-color, #fff);
+    color: var(--tg-theme-text-color, #20352d);
     font: inherit;
 }
 

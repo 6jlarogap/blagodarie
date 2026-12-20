@@ -41,14 +41,19 @@
         const mapNode = sharedMap ? sharedMap.getContainer() : element('div', '', 'dating-game-map');
         const content = element('section', '', 'dating-game-sheet');
         const trustArrows = sharedMap && document.getElementById('groupTrustArrows');
+        const trustArrowsHidden = trustArrows?.hidden;
+        if (trustArrows) trustArrows.hidden = true;
         const lobby = element('dialog', '', 'dating-card dating-game-person-dialog');
         const lobbyBody = element('div', '', 'dating-game-lobby-section');
         const lobbyResult = element('div', '', 'dating-game-lobby-section');
         const lobbyButton = button('Лобби', () => lobby.showModal());
         lobby.setAttribute('aria-label', 'Лобби');
         lobby.append(lobbyBody, lobbyResult);
+        const lobbyInvite = trustArrows && appendGameActions(lobby, lobby);
+        const lobbyClose = button('Закрыть', () => lobby.close());
+        lobbyClose.hidden = true;
         if (trustArrows) {
-            appendGameActions(lobby, lobby);
+            lobby.append(lobbyClose);
             content.classList.add('dating-game-sheet-lobby');
             lobbyButton.className = 'button secondary dating-game-lobby-control';
             trustArrows.parentElement.insertBefore(lobbyButton, trustArrows);
@@ -163,7 +168,7 @@
             pairAction('position', centerPoint(), pairId);
         }
 
-        function applyState(next) {
+        function applyState(next, preserveLobby = false) {
             if (!active) return;
             const initial = !state;
             state = next;
@@ -172,7 +177,7 @@
             if (initial && !getMapCenter && map && validPoint(initialPoint)) {
                 map.setView(coords(initialPoint), 16, {animate: false});
             }
-            render();
+            render(preserveLobby);
         }
 
         async function refresh() {
@@ -180,7 +185,11 @@
             const version = ++requestVersion;
             try {
                 const next = await api('lobby/');
-                if (version === requestVersion) applyState(next);
+                if (!active || version !== requestVersion) return;
+                const roundEnded = trustArrows && state?.joined && state.round_closes_at !== next.round_closes_at &&
+                    !next.joined && (!next.pair || next.pair.stage === 'closed');
+                applyState(next, roundEnded);
+                if (roundEnded && !lobby.open) lobby.showModal();
             } catch (error) {
                 if (active && version === requestVersion && !state) {
                     status.textContent = error?.message || 'Не удалось открыть игру.';
@@ -231,13 +240,17 @@
                 if (mutationCount || !validPoint(point)) return;
                 openProfileForm(trustArrows ? lobby : profileForm, join, true);
             });
+            join.className = 'dating-game-join';
             if (onCancelPoint && !trustArrows) {
                 const dismiss = button('×', onCancelPoint);
                 dismiss.setAttribute('aria-label', 'Закрыть вход в игру');
                 profileForm.append(dismiss);
             }
             profileForm.append(roundLabel, entranceHint);
-            if (trustArrows) profileForm.append(button('Закрыть', () => lobby.close()));
+            if (lobbyInvite) {
+                lobbyInvite.remove();
+                profileForm.append(lobbyInvite);
+            }
             profileForm.append(join);
             result.append(profileForm);
         }
@@ -300,11 +313,14 @@
 
             const feedback = element('p');
             feedback.setAttribute('role', 'status');
+            const editProfile = joining && wrapper.querySelector('.dating-game-edit-profile');
+            if (editProfile) editProfile.hidden = true;
             const close = () => {
                 if (!form.parentElement) return;
                 if (host === lobby) lobby.removeEventListener('close', close);
                 form.remove();
                 opener.hidden = false;
+                if (editProfile) editProfile.hidden = false;
                 if (host !== lobby || lobby.open) opener.focus();
             };
             const save = button(joining ? 'Сохранить и войти' : 'Сохранить', () => {});
@@ -457,9 +473,14 @@
         function appendGameActions(host, profileHost) {
             if (saveProfileDetails) {
                 const editProfile = button('Мой профиль', () => openProfileForm(profileHost, editProfile, false));
+                editProfile.className = 'dating-game-edit-profile';
                 host.append(editProfile);
             }
-            if (invite) host.append(button('Пригласить', invite));
+            if (invite) {
+                const inviteButton = button('Пригласить', invite);
+                host.append(inviteButton);
+                return inviteButton;
+            }
         }
 
         function buildFilters() {
@@ -505,8 +526,12 @@
             dismiss.setAttribute('aria-label', 'Закрыть лобби');
             const children = [dismiss, element('h3', 'Лобби'), element('p', 'До ' + timeLabel(state.round_closes_at)),
                 element('p', participants.length ? 'Откройте карточку участника на карте.' : 'Пока нет других участников.'),
-                button('Выйти из лобби', () => lobbyAction('leave')),
-                button('Закрыть', () => lobby.close())];
+                button('Выйти из лобби', () => lobbyAction('leave'))];
+            if (lobbyInvite) {
+                lobbyInvite.remove();
+                children.push(lobbyInvite);
+            }
+            if (!trustArrows) children.push(lobbyClose);
             lobbyBody.replaceChildren(...children);
             if (!trustArrows) content.append(lobbyButton);
             const person = participants.find(candidate => candidate.person_id === selectedPerson);
@@ -614,11 +639,12 @@
             if (clockLabel.textContent !== label) clockLabel.textContent = label;
         }
 
-        function render() {
+        function render(preserveLobby = false) {
             const pair = state.pair;
             const previousMode = mode;
             mode = pair && pair.stage !== 'closed' ? 'pair' : state.joined ? 'lobby' : 'profile';
             const showLobbyControl = trustArrows && mode !== 'pair';
+            if (trustArrows) trustArrows.hidden = mode !== 'lobby';
             if (pair?.stage !== lastStage) {
                 lastStage = pair?.stage;
                 selectedSlots = undefined;
@@ -646,7 +672,7 @@
                 lobbyButton.hidden = !showLobbyControl || content.hidden === true;
                 content.classList.toggle('dating-game-sheet-lobby', showLobbyControl);
             }
-            if (lobby.open && previousMode !== mode) lobby.close();
+            if (lobby.open && previousMode !== mode && !preserveLobby) lobby.close();
             if (!showLobbyControl) appendGameActions(content, wrapper);
             if (mode === 'lobby') {
                 if (!filtersHost.parentElement) (trustArrows ? trustArrows.parentElement : wrapper).append(filtersHost);
@@ -654,6 +680,7 @@
                 filtersPanel.open = false;
                 if (filtersHost.parentElement) filtersHost.remove();
             }
+            lobbyClose.hidden = trustArrows ? !showLobbyControl : mode !== 'lobby';
             if (mode !== 'lobby') lobbyBody.replaceChildren();
             lobbyResult.replaceChildren();
             const result = showLobbyControl ? lobbyResult : content;
@@ -705,7 +732,10 @@
         return () => {
             active = false;
             closePointPicker?.();
-            if (trustArrows) lobbyButton.remove();
+            if (trustArrows) {
+                trustArrows.hidden = trustArrowsHidden;
+                lobbyButton.remove();
+            }
             if (filtersHost.parentElement) filtersHost.remove();
             body.replaceChildren();
             unsubscribe?.();

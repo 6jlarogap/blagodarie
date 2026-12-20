@@ -2627,7 +2627,7 @@
     meetupOwnStatus.value = 'all';
     var eveningBounds = [];
     state.fitEveningMap = function () {
-      if (state.mapPointPicker) return;
+      if (state.mapPointPicker || eveningBounds === null) return;
       state.groupMapInteracted = true;
       fitMapPoints(withServiceOwnPoint(eveningBounds));
     };
@@ -3330,8 +3330,7 @@
       var params = Object.assign({}, offerParams, { scope: 'world' });
       var filter = meetupFilter.value, mine = filter === 'mine';
       var offerChat = filter === 'all' ? offerGroupChat() : '';
-      eveningBounds = [];
-      $('groupFit').hidden = true;
+      eveningBounds = null;
       meetupData = null;
       meetupResult.hidden = true;
       eveningMarkers.forEach(function (marker) { state.map.removeLayer(marker); });
@@ -3541,7 +3540,10 @@
         selectedEvent = null;
         return true;
       } catch (error) {
-        if (request === eveningRequest && eveningActive) setMapError('Не удалось загрузить места на вечер. Откройте режим повторно.');
+        if (request === eveningRequest && eveningActive) {
+          $('groupFit').hidden = true;
+          setMapError('Не удалось загрузить места на вечер. Откройте режим повторно.');
+        }
       }
     }
     async function openEvening(showOffers) {

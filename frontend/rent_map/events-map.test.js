@@ -37,6 +37,52 @@ test('switching from people to events fits the first set of event bounds', async
   assert.deepEqual(fitted, [bounds]);
 });
 
+test('event reload preserves the fit button while pending and ignores a stale failure', async () => {
+  const groupFit = { hidden: false };
+  const requests = [];
+  const fitted = [];
+  const errors = [];
+  const context = {
+    state: {},
+    eveningActive: true, groupOffersActive: false, eveningChatId: '', eveningRequest: 0,
+    sharedEveningEvent: null, meetupFilter: { value: 'mine' },
+    eveningBounds: [[55, 37]], eveningMarkers: [], meetupEventMarkers: [],
+    meetupData: {}, meetupResult: {}, meetupGo: {}, meetupBusy: false,
+    $: () => groupFit, eveningControls() {},
+    groupMapParams: () => ({}), serviceAuthRequest: async () => ({}),
+    loadEveningBot: () => new Promise((_, reject) => requests.push(reject)),
+    withServiceOwnPoint: points => [...points, [56, 38]],
+    fitMapPoints: points => fitted.push(points),
+    setMapError: message => errors.push(message),
+  };
+  const fit = source.match(/state\.fitEveningMap = function \(\) \{[\s\S]*?\n    \};/)[0];
+  vm.runInNewContext(fit + section('async function loadEvening()', '\n    }\n') + '\n    }', context);
+  const stale = context.loadEvening();
+  const latest = context.loadEvening();
+  assert.equal(groupFit.hidden, false);
+  context.state.fitEveningMap();
+  assert.deepEqual(fitted, []);
+  requests[0](new Error('stale'));
+  await stale;
+  assert.equal(groupFit.hidden, false);
+  assert.deepEqual(errors, []);
+  requests[1](new Error('latest'));
+  await latest;
+  assert.equal(groupFit.hidden, true);
+  assert.equal(errors.length, 1);
+
+  context.eveningFitDone = true;
+  vm.runInNewContext(section('function fitEveningBounds(', 'function eveningPointIcon('), context);
+  context.fitEveningBounds([]);
+  assert.equal(groupFit.hidden, false);
+  context.state.fitEveningMap();
+  assert.deepEqual(fitted, [[[56, 38]]]);
+
+  context.withServiceOwnPoint = points => points;
+  context.fitEveningBounds([]);
+  assert.equal(groupFit.hidden, true);
+});
+
 function goHarness({ zoom = 8, ownPoint = [0, 0], bounds = [0, 1] } = {}) {
   let click;
   const fits = [];

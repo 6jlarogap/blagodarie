@@ -138,11 +138,28 @@ test('shared map is reused and its game handlers and layer are removed on exit',
 });
 
 
+test('a new round opens the lobby dialog once after joined players return to the profile map', async () => {
+    const game = fixture({...round, joined: true}, true);
+    await settle();
+    const lobby = find(game.body, node => node.tagName === 'dialog' && node.className === 'dating-card dating-game-person-dialog');
+    assert.equal(Boolean(lobby.open), false);
+    game.setState({...round, round_closes_at: '2026-12-14T23:00:00Z', joined: false});
+    await game.push();
+    assert.equal(lobby.open, true);
+    assert.equal(game.trustArrows.hidden, true);
+    lobby.close();
+    await game.push();
+    assert.equal(lobby.open, false);
+    game.release();
+});
+
 test('shared map puts lobby above trust arrows and keeps profile, invite and closed result in its dialog', async () => {
     const profileUrl = 'https://t.me/example_bot?start=profile_example';
     const game = fixture({...round, joined: true, participants: [], pair: {stage: 'closed', close_reason: 'test_closed_reason', cancelled_profile_url: profileUrl}}, true,
         {saveProfileDetails: async () => {}, invite: () => {}});
+    assert.equal(game.trustArrows.hidden, true);
     await settle();
+    assert.equal(game.trustArrows.hidden, false);
     const lobbyButton = game.profileControl.children.find(node => node.textContent === 'Лобби');
     assert.ok(lobbyButton);
     assert.equal(game.profileControl.children.indexOf(lobbyButton) + 1, game.profileControl.children.indexOf(game.trustArrows));
@@ -155,14 +172,24 @@ test('shared map puts lobby above trust arrows and keeps profile, invite and clo
     assert.equal(find(lobby, node => node.textContent === 'Профиль доверия в Telegram')?.href, profileUrl);
     lobbyButton.listeners.click();
     assert.equal(lobby.open, true);
-    find(lobby, node => node.textContent === 'Мой профиль').listeners.click();
+    const editProfile = find(lobby, node => node.textContent === 'Мой профиль');
+    editProfile.listeners.click();
     assert.ok(find(lobby, node => node.className === 'dating-game-sheet dating-game-profile-completion'));
+    assert.equal(editProfile.hidden, true);
     lobby.close();
     assert.equal(find(lobby, node => node.className === 'dating-game-sheet dating-game-profile-completion'), undefined);
     lobbyButton.listeners.click();
     assert.equal(lobby.open, true);
-    assert.ok(find(lobby, node => node.textContent === 'Мой профиль'));
+    assert.equal(editProfile.hidden, false);
+    editProfile.listeners.click();
+    const form = find(lobby, node => node.className === 'dating-game-sheet dating-game-profile-completion');
+    game.setState({...round, round_closes_at: '2026-12-14T23:00:00Z', joined: false});
+    await game.push();
+    assert.equal(lobby.open, true);
+    assert.equal(find(lobby, node => node.className === 'dating-game-sheet dating-game-profile-completion'), form);
+    assert.equal(editProfile.hidden, true);
     game.release();
+    assert.equal(game.trustArrows.hidden, undefined);
     assert.equal(game.profileControl.children.includes(lobbyButton), false);
 });
 
