@@ -36,7 +36,7 @@
         return new Date(value).toLocaleString('ru-RU', {day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'});
     }
 
-    function mount({body, status, api, getMapCenter, subscribe, invitationToken, invite, openProfilePointPicker, ownPointPopup, saveProfileDetails, sharedMap, hostOwnMarker, onVisibleParticipants, onCancelPoint,
+    function mount({body, status, api, getMapCenter, subscribe, invitationToken, invite, openProfilePointPicker, ownPointPopup, saveProfileDetails, sharedMap, hostOwnMarker, onVisibleParticipants, onCancelPoint, onBack,
         filters = {category: 'all', minAge: '', maxAge: ''}}) {
         const mapNode = sharedMap ? sharedMap.getContainer() : element('div', '', 'dating-game-map');
         const content = element('section', '', 'dating-game-sheet');
@@ -46,20 +46,29 @@
         const lobby = element('dialog', '', 'dating-card dating-game-person-dialog');
         const lobbyBody = element('div', '', 'dating-game-lobby-section');
         const lobbyResult = element('div', '', 'dating-game-lobby-section');
-        const lobbyButton = button('Лобби', () => lobby.showModal());
+        const lobbyButton = button('Лобби', () => {
+            lobby.showModal();
+            refresh();
+        });
         lobby.setAttribute('aria-label', 'Лобби');
         lobby.append(lobbyBody, lobbyResult);
         const lobbyInvite = trustArrows && appendGameActions(lobby, lobby);
-        const lobbyClose = button('Закрыть', () => lobby.close());
+        const lobbyClose = button('К карте', () => lobby.close());
+        const lobbyBack = button('Назад', () => (onBack || onCancelPoint)?.());
+        lobby.append(lobbyBack);
+        lobby.addEventListener('cancel', event => {
+            if (mode !== 'lobby') event.preventDefault();
+        });
         lobbyClose.hidden = true;
         if (trustArrows) {
             lobby.append(lobbyClose);
             content.classList.add('dating-game-sheet-lobby');
             lobbyButton.className = 'button secondary dating-game-lobby-control';
+            lobbyButton.hidden = true;
             trustArrows.parentElement.insertBefore(lobbyButton, trustArrows);
         }
         const marker = element('div', '', 'dating-game-crosshair');
-        const entranceHint = element('p', 'Нажмите Пойти, отметьте симпатии - получите приглашение!');
+        const entranceHint = element('p', 'Войдите в лобби и отметьте симпатии, чтобы получить приглашение.');
         marker.setAttribute('aria-hidden', 'true');
         const wrapper = element('div', '', 'dating-game');
         if (sharedMap) wrapper.classList.add('dating-game-shared');
@@ -73,6 +82,33 @@
         let mutationUncertain = false;
         let profileSaveUncertain = false;
         let requestVersion = 0;
+        let pendingRefresh;
+        const cancelRequests = new Set();
+        function request(path, method, data) {
+            const controller = new window.AbortController();
+            let cancel;
+            let timer;
+            const timeout = new Promise((_, reject) => {
+                cancel = () => {
+                    reject(new Error('timeout'));
+                    controller.abort();
+                };
+                timer = window.setTimeout(cancel, 30000);
+            });
+            cancelRequests.add(cancel);
+            const response = Promise.resolve().then(() => {
+                if (!controller.signal.aborted) return api(path, method, data, undefined, controller.signal);
+            });
+            return Promise.race([response, timeout]).finally(() => {
+                window.clearTimeout(timer);
+                cancelRequests.delete(cancel);
+            });
+        }
+        let serverOffset = 0;
+        const now = () => Date.now() + serverOffset;
+        const refreshOnVisible = () => {
+            if (document.visibilityState === 'visible') refresh();
+        };
         let countdownEnd = 0;
         let point;
         let dragPair;
@@ -86,7 +122,7 @@
         filtersHost.append(filtersPanel);
         buildFilters();
         let closePointPicker;
-        let requestedPointEditor = false;
+
         let personClickTimer;
         let mode;
         let modeKey;
@@ -101,7 +137,7 @@
         let inviteAcceptanceUncertain = false;
         let actionErrorTarget;
         let invitationDetails;
-        const previewInvite = invitationToken && api('invite/' + encodeURIComponent(invitationToken) + '/').then(details => {
+        const previewInvite = invitationToken && request('invite/' + encodeURIComponent(invitationToken) + '/').then(details => {
             invitationDetails = details;
             acceptedInvite = details?.accepted === true;
             if (details?.inviter?.pseudonym) entranceHint.textContent = 'Приглашает ' + details.inviter.pseudonym + '. ' + entranceHint.textContent;
@@ -177,6 +213,8 @@
             if (!active) return;
             const initial = !state;
             state = next;
+            const serverTime = Date.parse(state.server_now);
+            if (Number.isFinite(serverTime)) serverOffset = serverTime - Date.now();
             point = state.game_point;
             const initialPoint = point || state.pair?.place || state.pair?.my_position;
             if (initial && !getMapCenter && map && validPoint(initialPoint)) {
@@ -194,11 +232,20 @@
             return actionErrorTarget;
         }
 
-        async function refresh() {
+        function refresh() {
             if (!active || mutationCount) return;
+            if (pendingRefresh?.version === requestVersion) return pendingRefresh.promise;
+            const promise = readLobby().finally(() => {
+                if (pendingRefresh?.promise === promise) pendingRefresh = undefined;
+            });
+            pendingRefresh = {version: requestVersion, promise};
+            return promise;
+        }
+
+        async function readLobby() {
             const version = ++requestVersion;
             try {
-                const next = await api('lobby/');
+                const next = await request('lobby/');
                 if (!active || version !== requestVersion) return false;
                 if (!next || typeof next !== 'object') throw new Error('lobby response unavailable');
                 const errorTarget = status.nextElementSibling;
@@ -233,7 +280,7 @@
         }
 
         function action(actionName, data) {
-            if (mutationUncertain) return;
+            if (mutationUncertain || (mutationCount && ['join', 'leave'].includes(actionName))) return;
             if (actionErrorTarget) window.clearMiniAppError(actionErrorTarget);
             mutationCount += 1;
             requestVersion += 1;
@@ -241,7 +288,7 @@
                 if (!active || mutationUncertain) return;
                 try {
                     if (actionName === 'join' && invitationToken && inviteAcceptanceUncertain) {
-                        const inviteState = await api('invite/' + encodeURIComponent(invitationToken) + '/');
+                        const inviteState = await request('invite/' + encodeURIComponent(invitationToken) + '/');
                         if (!active) return;
                         if (!inviteState || typeof inviteState.accepted !== 'boolean') throw new Error('invitation state unavailable');
                         acceptedInvite = inviteState.accepted;
@@ -251,7 +298,7 @@
                         if (!active) return;
                         inviteAcceptanceUncertain = true;
                         try {
-                            await api('invite/' + encodeURIComponent(invitationToken) + '/', 'POST');
+                            await request('invite/' + encodeURIComponent(invitationToken) + '/', 'POST');
                             acceptedInvite = true;
                             inviteAcceptanceUncertain = false;
                         } catch (error) {
@@ -261,11 +308,12 @@
                         }
                     }
                     if (!active || mutationUncertain) return;
-                    const next = await api('lobby/', 'POST', {action: actionName, ...data});
+                    const next = await request('lobby/', 'POST', {action: actionName, ...data});
                     if (!next || typeof next !== 'object') throw new Error('lobby response unavailable');
                     if (mutationCount === 1) applyState(next);
                     status.textContent = '';
                 } catch (error) {
+                    if (!active) return;
                     const statusCode = Number(error && (error.httpStatus || error.status));
                     mutationUncertain = !(statusCode >= 400 && statusCode < 500);
                     window.showMiniAppError(getActionErrorTarget(), {
@@ -292,16 +340,15 @@
             if (profileForm) { result.append(profileForm); return; }
             profileForm = element('section', '', 'dating-game-profile');
             roundLabel = element('p');
-            const join = button('Пойти', () => {
-                if (mutationCount || !validPoint(point)) return;
-                openProfileForm(trustArrows ? lobby : profileForm, join, true);
+            const join = button('Войти', () => {
+                if (mutationCount || mutationUncertain) return;
+                if (!validPoint(point)) {
+                    if (openProfilePointPicker) openPointEditor();
+                    return;
+                }
+                openProfileForm(lobby, join, true);
             });
             join.className = 'dating-game-join';
-            if (onCancelPoint && !trustArrows) {
-                const dismiss = button('×', onCancelPoint);
-                dismiss.setAttribute('aria-label', 'Закрыть вход в игру');
-                profileForm.append(dismiss);
-            }
             profileForm.append(roundLabel, entranceHint);
             if (lobbyInvite) {
                 lobbyInvite.remove();
@@ -314,7 +361,7 @@
         function updateRoundLabel() {
             const closesAt = Date.parse(state.round_closes_at);
             if (!Number.isFinite(closesAt)) { roundLabel.textContent = ''; return; }
-            const seconds = Math.max(0, Math.ceil((closesAt - Date.now()) / 1000));
+            const seconds = Math.max(0, Math.ceil((closesAt - now()) / 1000));
             const remaining = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
             const label = `Следующий раунд в ${timeLabel(state.round_closes_at)} · через ${remaining}`;
             if (roundLabel.textContent !== label) roundLabel.textContent = label;
@@ -387,11 +434,6 @@
             const save = button(joining ? 'Сохранить и войти' : 'Сохранить', () => {});
             save.type = 'submit';
             const cancel = button('Отмена', () => { if (!save.disabled && (!joining || !mutationCount)) close(); });
-            if (joining) {
-                const dismiss = button('×', () => { if (!save.disabled && !mutationCount) close(); });
-                dismiss.setAttribute('aria-label', 'Закрыть вход в игру');
-                form.append(dismiss);
-            }
             form.append(feedback, save, cancel);
             form.addEventListener('submit', async event => {
                 event.preventDefault();
@@ -521,8 +563,9 @@
                     state.game_point = next;
                     point = next;
                     drawMarkers();
+            if (mode === 'profile' && !lobby.open) lobby.showModal();
                 },
-                onCancel() { if (active && !validPoint(point)) onCancelPoint?.(); },
+                onCancel() { if (active && mode === 'profile' && !lobby.open) lobby.showModal(); },
             }) || closePointPicker;
         }
         function safetyButtons(section, send) {
@@ -592,9 +635,7 @@
 
         function renderLobby() {
             const participants = state.participants || [];
-            const dismiss = button('×', () => lobby.close());
-            dismiss.setAttribute('aria-label', 'Закрыть лобби');
-            const children = [dismiss, element('h3', 'Лобби'), element('p', 'До ' + timeLabel(state.round_closes_at)),
+            const children = [element('h3', 'Лобби'), element('p', 'До ' + timeLabel(state.round_closes_at)),
                 element('p', participants.length ? 'Откройте карточку участника на карте.' : 'Пока нет других участников.'),
                 button('Выйти из лобби', () => lobbyAction('leave'))];
             if (lobbyInvite) {
@@ -704,7 +745,7 @@
         function updateClock() {
             if (mode === 'profile' && roundLabel) updateRoundLabel();
             if (!clockLabel) return;
-            const seconds = countdownEnd ? Math.max(0, Math.ceil((countdownEnd - Date.now()) / 1000)) : 0;
+            const seconds = countdownEnd ? Math.max(0, Math.ceil((countdownEnd - now()) / 1000)) : 0;
             const label = seconds ? `Осталось ${seconds} с` : '';
             if (clockLabel.textContent !== label) clockLabel.textContent = label;
         }
@@ -713,7 +754,7 @@
             const pair = state.pair;
             const previousMode = mode;
             mode = pair && pair.stage !== 'closed' ? 'pair' : state.joined ? 'lobby' : 'profile';
-            const showLobbyControl = trustArrows && mode !== 'pair';
+            const showLobbyControl = trustArrows && mode === 'lobby';
             if (trustArrows) trustArrows.hidden = mode !== 'lobby';
             if (pair?.stage !== lastStage) {
                 lastStage = pair?.stage;
@@ -740,10 +781,12 @@
             content.replaceChildren();
             if (trustArrows) {
                 lobbyButton.hidden = !showLobbyControl || content.hidden === true;
-                content.classList.toggle('dating-game-sheet-lobby', showLobbyControl);
+                content.classList.toggle('dating-game-sheet-lobby', mode !== 'pair');
             }
-            if (lobby.open && previousMode !== mode && !preserveLobby) lobby.close();
-            if (!showLobbyControl) appendGameActions(content, wrapper);
+            if (lobby.open && previousMode !== mode && mode !== 'profile' && !preserveLobby) lobby.close();
+            if (mode === 'profile' && !lobby.open && !content.hidden) lobby.showModal();
+            lobbyBack.hidden = mode === 'lobby';
+            if (mode === 'pair' || !trustArrows) appendGameActions(content, wrapper);
             if (mode === 'lobby') {
                 if (!filtersHost.parentElement) (trustArrows ? trustArrows.parentElement : wrapper).append(filtersHost);
             } else {
@@ -753,7 +796,7 @@
             lobbyClose.hidden = trustArrows ? !showLobbyControl : mode !== 'lobby';
             if (mode !== 'lobby') lobbyBody.replaceChildren();
             lobbyResult.replaceChildren();
-            const result = showLobbyControl ? lobbyResult : content;
+            const result = mode === 'pair' ? content : lobbyResult;
             if (pair?.stage === 'closed') {
                 result.append(element('p', endMessages[pair.close_reason] || 'Встреча завершена.'));
                 if (/^https:\/\/(?:t\.me|telegram\.me)\/[\w+/-]+(?:\?[^\s]*)?$/i.test(pair.cancelled_profile_url || '')) {
@@ -777,30 +820,30 @@
             if (mode === 'profile') {
                 renderProfile(result);
                 updateRoundLabel();
-                if (!validPoint(point) && !requestedPointEditor && openProfilePointPicker) {
-                    requestedPointEditor = true;
-                    Promise.resolve(previewInvite).then(() => {
-                        if (active && mode === 'profile' && !validPoint(point)) openPointEditor();
-                    });
-                }
             } else if (mode === 'lobby') renderLobby();
             else renderPair();
         }
 
         initMap();
-        (trustArrows ? lobbyResult : content).append(element('p', 'Открываем игру…'));
+        lobbyResult.append(element('p', 'Открываем игру…'));
+        lobby.showModal();
         refresh();
+        window.addEventListener?.('online', refresh);
+        document.addEventListener?.('visibilitychange', refreshOnVisible);
         unsubscribe = subscribe?.(refresh);
         fallback = window.setInterval(refresh, 5000);
         clock = window.setInterval(() => {
             updateClock();
-            if (countdownEnd && Date.now() >= countdownEnd && !mutationCount) {
+            if (countdownEnd && now() >= countdownEnd && !mutationCount) {
                 countdownEnd = 0;
                 refresh();
             }
         }, 200);
         return () => {
             active = false;
+            for (const cancel of cancelRequests) cancel();
+            window.removeEventListener?.('online', refresh);
+            document.removeEventListener?.('visibilitychange', refreshOnVisible);
             closePointPicker?.();
             if (trustArrows) {
                 trustArrows.hidden = trustArrowsHidden;

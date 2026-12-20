@@ -147,7 +147,7 @@
         picker.title.type = 'text';
         picker.title.required = true;
         picker.title.maxLength = 255;
-        picker.title.placeholder = 'Название ивента';
+        picker.title.placeholder = 'Название встречи';
         picker.title.setAttribute('aria-label', picker.title.placeholder);
         picker.title.style.minHeight = '48px';
         el.panel.prepend(picker.title);
@@ -223,7 +223,7 @@
       if (picker.title) {
         point.title = picker.title.value.trim();
         if (!point.title) {
-          setText(el.status, 'Введите название ивента.');
+          setText(el.status, 'Введите название встречи.');
           picker.title.focus();
           return;
         }

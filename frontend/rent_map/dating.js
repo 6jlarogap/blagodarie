@@ -71,8 +71,8 @@
         document.body.append(panel, dialog);
         if (standalone) document.body.classList.add('dating-standalone');
 
-        function api(path, method = 'GET', data, params) {
-            const options = {method};
+        function api(path, method = 'GET', data, params, signal) {
+            const options = {method, signal};
             if (data !== undefined) options.json = data;
             if (params !== undefined) options.params = params;
             return request(apiBase + path, options);
@@ -93,7 +93,7 @@
             if (releaseGame) return;
             status.textContent = '';
             releaseGame = window.datingGame.mount({body, status, api, getMapCenter, subscribe, invitationToken, openProfilePointPicker, ownPointPopup, saveProfileDetails, sharedMap, hostOwnMarker, onVisibleParticipants, onCancelPoint,
-                filters, invite: () => openInvitation()});
+                filters, onBack: close, invite: () => openInvitation()});
         }
 
         function openInviteOnly(openGame = open) {

@@ -516,8 +516,6 @@ class ApiAuthTelegram(CreateUserMixin, TelegramApiMixin, FrontendMixin, ApiToken
             raise ServiceException('Неверный запрос')
         if not isinstance(telegram_user, dict) or not telegram_user.get('id'):
             raise ServiceException('Неверный запрос')
-        if int(time.time()) - auth_date > settings.TELEGRAM_AUTH_DATA_OUTDATED:
-            raise ServiceException('Неверный запрос, данные авторизации устарели')
         result = {
             key: telegram_user[key]
             for key in self.TELEGRAM_AUTH_FIELDS
@@ -540,7 +538,40 @@ class ApiAuthTelegram(CreateUserMixin, TelegramApiMixin, FrontendMixin, ApiToken
             if origin[3]:
                 digest = hmac.new(settings.TELEGRAM_BOT_TOKEN.encode(), origin[1].encode(), hashlib.sha256)
                 self.launch_signed_origin = hmac.compare_digest(digest.hexdigest()[:32], origin[3])
+        if values.get('chat_type') in (None, 'sender', 'private') and not (match or origin or values.get('chat')):
+            self.mini_app_launch = (received_hash, result['id'])
+        if int(time.time()) - auth_date > settings.TELEGRAM_AUTH_DATA_OUTDATED:
+            raise ServiceException('Неверный запрос, данные авторизации устарели')
         return result
+
+    def mini_app_resume_key(self, token):
+        launch_hash, _ = self.mini_app_launch
+        return 'telegram-mini-app-resume:' + hashlib.sha256((token + launch_hash).encode()).hexdigest()
+
+    def remember_mini_app_launch(self, data):
+        try:
+            cache.set(self.mini_app_resume_key(data['auth_token']), data['user_id'], 24 * 60 * 60)
+        except Exception:
+            logging.getLogger(__name__).warning('Telegram Mini App reconnect cache unavailable')
+
+    def resume_mini_app_launch(self, request):
+        if not isinstance(request.auth, Token):
+            return None
+        user = request.user
+        try:
+            launch_user_id = cache.get(self.mini_app_resume_key(request.auth.key))
+        except Exception:
+            logging.getLogger(__name__).warning('Telegram Mini App reconnect cache unavailable')
+            return None
+        _, telegram_uid = self.mini_app_launch
+        if launch_user_id != user.pk:
+            return None
+        user_uuid = Oauth.objects.filter(
+            provider=Oauth.PROVIDER_TELEGRAM, uid=telegram_uid, user=user, user__is_active=True,
+        ).values_list('user__profile__uuid', flat=True).first()
+        if user_uuid is None:
+            return None
+        return Response(data=dict(user_id=user.pk, user_uuid=str(user_uuid), auth_token=request.auth.key))
 
     @classmethod
     def record_group_membership(cls, oauth, group_id, verify=False, moderator=False):
@@ -783,8 +814,18 @@ class ApiAuthTelegram(CreateUserMixin, TelegramApiMixin, FrontendMixin, ApiToken
             redirected_response = self.do_redirect(request, rd, data)
             if redirected_response:
                 return redirected_response
+            if getattr(request, 'method', None) == 'POST' and getattr(self, 'mini_app_launch', None):
+                transaction.on_commit(lambda: self.remember_mini_app_launch(data))
             return Response(data=data)
         except (ServiceException, ParseError, DRFValidationError) as excpt:
+            if (
+                stage == 'input' and isinstance(excpt, ServiceException)
+                and excpt.args[0] == 'Неверный запрос, данные авторизации устарели'
+                and getattr(request, 'method', None) == 'POST' and getattr(self, 'mini_app_launch', None)
+            ):
+                resumed = self.resume_mini_app_launch(request)
+                if resumed is not None:
+                    return resumed
             transaction.set_rollback(True)
             if isinstance(excpt, ServiceException):
                 message = excpt.args[0]

@@ -59,7 +59,7 @@ def error_text(status):
 def share_event_button(event):
     start = f"e_{event['public_id']}"
     event_url = f'https://t.me/{me.bot_data.username}?startapp={start}'
-    return InlineKeyboardButton(text='Поделиться ивентом',
+    return InlineKeyboardButton(text='Поделиться встречей',
                                 url='https://t.me/share/url?' + urlencode({'url': event_url}))
 
 

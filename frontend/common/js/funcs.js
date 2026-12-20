@@ -191,12 +191,15 @@
       telegram_auth_stage = 'request';
       auth_url = authUrl.origin + authUrl.pathname;
       auth_request_at = Date.now();
-      var response = await fetch(authUrl.toString(), {
+      var authOptions = {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
         body: 'init_data=' + encodeURIComponent(webApp.initData),
         credentials: 'omit'
-      });
+      };
+      var launchHash = new URLSearchParams(webApp.initData).get('hash');
+      var canReconnect = authUrl.origin === window.location.origin && /^[a-f0-9]{64}$/.test(launchHash);
+      var response = await fetch(authUrl.toString(), authOptions);
       auth_response_at = Date.now();
       auth_status = Number(response.status) || null;
       auth_result = 'response';
@@ -238,8 +241,30 @@
             }
           } catch (e) {}
         }
-        set_telegram_web_app_auth_error(errorCode);
-        return null;
+        if (errorCode === 'auth_expired' && canReconnect) {
+          try {
+            var launch = JSON.parse(window.sessionStorage.getItem('telegram_mini_app_launch'));
+            if (launch && launch.hash === launchHash) {
+              var storedAuth = JSON.parse(get_stored_auth_raw());
+              if (storedAuth && storedAuth.user_id === launch.user_id && storedAuth.auth_token) {
+                var resumed = await fetch(authUrl.toString(), {
+                  ...authOptions,
+                  redirect: 'error',
+                  headers: { ...authOptions.headers, Authorization: 'Token ' + storedAuth.auth_token }
+                });
+                if (resumed.ok) {
+                  response = resumed;
+                  auth_response_at = Date.now();
+                  auth_status = Number(response.status) || null;
+                }
+              }
+            }
+          } catch (e) {}
+        }
+        if (!response.ok) {
+          set_telegram_web_app_auth_error(errorCode);
+          return null;
+        }
       }
       telegram_auth_stage = 'body';
       var data = await response.json();
@@ -250,6 +275,13 @@
       var sessionData = { ...data };
       delete sessionData.group_map_guest;
       store_auth_data(sessionData);
+      if (canReconnect && data.user_id && !data.group_map_guest) {
+        try {
+          window.sessionStorage.setItem('telegram_mini_app_launch', JSON.stringify({
+            hash: launchHash, user_id: data.user_id
+          }));
+        } catch (e) {}
+      }
       auth_result = 'complete';
       return data;
     } catch (e) {

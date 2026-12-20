@@ -2654,8 +2654,8 @@
     meetupAdd.id = 'meetupAdd';
     meetupAdd.className = 'button secondary';
     meetupAdd.textContent = '+';
-    meetupAdd.setAttribute('aria-label', 'Добавить ивент');
-    meetupAdd.title = 'Добавить ивент';
+    meetupAdd.setAttribute('aria-label', 'Добавить встречу');
+    meetupAdd.title = 'Добавить встречу';
     meetupAdd.hidden = true;
     var groupOffersActive = false;
     function openMeetupBotLink(href) {
@@ -2675,10 +2675,10 @@
     }
     meetupAdd.addEventListener('click', function () { openMeetupPointPicker(); });
     var meetupFilter = document.createElement('select');
-    meetupFilter.setAttribute('aria-label', 'Какие ивенты показывать');
+    meetupFilter.setAttribute('aria-label', 'Какие встречи показывать');
     meetupFilter.className = 'button secondary';
     meetupFilter.style.minHeight = '48px';
-    var meetupFilters = [['all', 'Все ивенты'], ['liked', 'Нравятся'], ['excluded', 'Исключённые'], ['mine', 'Мои ивенты']];
+    var meetupFilters = [['all', 'Все встречи'], ['liked', 'Нравятся'], ['excluded', 'Исключённые'], ['mine', 'Мои встречи']];
     meetupFilters
       .forEach(function (item) {
         var option = document.createElement('option');
@@ -2688,7 +2688,7 @@
       });
     meetupFilter.value = 'all';
     var meetupOwnStatus = document.createElement('select');
-    meetupOwnStatus.setAttribute('aria-label', 'Статус моих ивентов');
+    meetupOwnStatus.setAttribute('aria-label', 'Статус моих встреч');
     meetupOwnStatus.className = 'button secondary';
     meetupOwnStatus.style.minHeight = '48px';
     [['all', 'Все статусы'], ['enabled', 'Включённые'], ['disabled', 'Выключенные'], ['archived', 'Архив']]
@@ -2811,7 +2811,7 @@
       if (!eveningActive || !meetupData || meetupBusy) return;
       var ownCoords = serviceCoordinates(state.serviceOwnPoint);
       if (!ownCoords) {
-        meetupStatus.textContent = 'Укажите свою точку на карте, чтобы подобрать ивент.';
+        meetupStatus.textContent = 'Укажите свою точку на карте, чтобы подобрать встречу.';
         meetupResult.hidden = false;
         return;
       }
@@ -2857,7 +2857,7 @@
           if (event) event.marker.openPopup();
           return;
         }
-        result = 'В этой области нет подходящих ивентов.';
+        result = 'В этой области нет подходящих встреч.';
       } catch (error) {
         result = 'Не удалось подобрать место. Попробуйте ещё раз.';
       } finally {
@@ -2945,7 +2945,7 @@
       var actions = document.createElement('div');
       actions.className = 'meetup-card-actions';
       var placeStatus = place.owned ? { enabled: 'Включён', disabled: 'Выключен', archived: 'В архиве' }[place.status] || '' : '';
-      status.textContent = readOnly ? 'Ивент выключен. Выбрать его сейчас нельзя.' : placeStatus;
+      status.textContent = readOnly ? 'Встреча выключена. Выбрать её сейчас нельзя.' : placeStatus;
       card.appendChild(actions);
       card.appendChild(status);
       function addAction(label, action, fields, pressed) {
@@ -3012,7 +3012,7 @@
         addAction('Изменить место', 'move');
       }
       if (!readOnly && place.status !== 'archived') {
-        var shareLabel = 'Поделиться ивентом';
+        var shareLabel = 'Поделиться встречей';
         var shareIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V3m-5 5 5-5 5 5M5 12v8a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-8"/></svg>';
         var link = document.createElement('a');
         link.className = 'button secondary service-share';
@@ -3146,11 +3146,11 @@
       var selection = eveningSelection, params = groupMapParams();
       var writeKey = JSON.stringify([params, eveningChatId, place ? place.id : null]);
       if (uncertainMeetupWrites.has(writeKey)) {
-        setMapError('Проверьте список ивентов перед повторным сохранением.', undefined, async function () {
+        setMapError('Проверьте список встреч перед повторным сохранением.', undefined, async function () {
           if (!eveningActive || selection !== eveningSelection) return;
           if (await reloadMeetupSelection() === true && eveningActive && selection === eveningSelection) {
             uncertainMeetupWrites.delete(writeKey);
-            setMapStatus('Проверьте список ивентов перед повторным сохранением.');
+            setMapStatus('Проверьте список встреч перед повторным сохранением.');
           }
         });
         return;
@@ -3573,7 +3573,7 @@
               eveningMarkers.push(first.marker.addTo(state.map));
               return;
             }
-            var title = 'Ивенты: ' + events.length;
+            var title = 'Встречи: ' + events.length;
             var marker = window.L.marker(first.coords, {
               title: title, alt: title,
               icon: window.L.divIcon({
@@ -3621,8 +3621,8 @@
             eveningControls();
             if (!state.mapPointPicker) {
               if (meetupData) setMapStatus('');
-              else setMapError('Не удалось загрузить мои ивенты.');
-              if (selectedEvent && !sharedMarker) setMapError('Ивент недоступен на этой карте.');
+              else setMapError('Не удалось загрузить мои встречи.');
+              if (selectedEvent && !sharedMarker) setMapError('Встреча недоступна на этой карте.');
             }
             return;
           }
@@ -3638,7 +3638,7 @@
             fitEveningBounds(bounds);
             eveningControls();
             if (!state.mapPointPicker) setMapStatus('');
-            if (selectedEvent && !sharedMarker && !state.mapPointPicker) setMapError('Ивент недоступен на этой карте.');
+            if (selectedEvent && !sharedMarker && !state.mapPointPicker) setMapError('Встреча недоступна на этой карте.');
             return;
           }
           fitEveningBounds(bounds);
@@ -3646,7 +3646,7 @@
           if (!state.mapPointPicker) {
             if (meetupData) setMapStatus('');
             else setMapError('Не удалось загрузить вечерние встречи. Откройте режим повторно.');
-            if (selectedEvent && !sharedMarker) setMapError('Ивент недоступен на этой карте.');
+            if (selectedEvent && !sharedMarker) setMapError('Встреча недоступна на этой карте.');
           }
         }
         window.clearTimeout(eveningTimer);
@@ -3971,7 +3971,7 @@
       setText(el.profilePointInfo, authCode === 'auth_expired' ? GROUP_MAP_AUTH_EXPIRED : authCode
         ? (authCode === 'auth_pending_profile' ? 'Не удалось подтвердить профиль Telegram (' : 'Не удалось войти (') +
           authCode + '). Закройте мини-приложение и откройте карту заново из Telegram.'
-        : sharedEveningEvent ? 'Откройте ссылку на ивент в Telegram, чтобы увидеть его карточку.'
+        : sharedEveningEvent ? 'Откройте ссылку на встречу в Telegram, чтобы увидеть его карточку.'
           : 'Откройте карту из Telegram, чтобы изменить личную точку.');
       if (typeof window.get_telegram_auth_diagnostics === 'function') {
         var diagnostics = document.createElement('pre');
