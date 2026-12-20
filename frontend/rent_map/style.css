@@ -1427,7 +1427,7 @@ h2 {
 .group-map-mode .dating-game .leaflet-control-zoom a,
 .group-map-mode .map-pane .leaflet-control-zoom a,
 .group-map-mode #groupFit { width: 48px; height: 48px; line-height: 48px; }
-#groupFit[hidden] { display: none; }
+#groupFit[hidden], #groupTrustArrows[hidden] { display: none; }
 .group-map-mode #groupFit:not([hidden]) {
   display: flex;
   align-items: center;
