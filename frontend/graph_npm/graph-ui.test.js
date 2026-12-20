@@ -451,7 +451,7 @@ let graphData, dirty = false, resumed = 0, reheated = 0;
 const staleSprite = new THREE.Sprite(new THREE.SpriteMaterial({ color: '#ffffff' }));
 const staleNode = { __threeObj: staleSprite, __labelObj: { color: '#222222', textHeight: 0.2, visible: true } };
 setSearchHighlight(staleNode, true);
-const dataEnv = { render_lifecycle: { resume() { resumed++; } }, active_node_drag: dragState, drag_controls: drag,
+const dataEnv = { embedded_group: false, render_lifecycle: { resume() { resumed++; } }, active_node_drag: dragState, drag_controls: drag,
     data: { nodes: [], links: [] }, presentation_viewer: null, confirmed_links: [], mergeGraphNodes, mergeGraphLinks,
     drag_objects_dirty: dirty, Graph: { graphData(data) { graphData = data; }, d3ReheatSimulation() { reheated++; } },
     graph_search_selected: staleNode, graph_search_results: [{ id: 88 }], graph_search_input: new UiElement(),
@@ -490,7 +490,7 @@ assert.equal(graphData.nodes, liveNodes, 'live graph update reuses already merge
 syncGraphDragObjects(drag, graphData.nodes);
 assert.deepEqual(drag.objects, [nextNode.__threeObj], 'rendered roster replaces old draggable objects');
 let viewerGraphData;
-const viewerEnv = { data: { nodes: [{ id: 23 }], links: [] }, presentation_viewer: { id: 99, uuid: 'viewer' },
+const viewerEnv = { embedded_group: false, data: { nodes: [{ id: 23 }], links: [] }, presentation_viewer: { id: 99, uuid: 'viewer' },
     mergeGraphNodes, mergeGraphLinks, confirmed_links: [], render_lifecycle: { resume() {} }, active_node_drag: null,
     Graph: { graphData(value) { viewerGraphData = value; } } };
 compile(setText, viewerEnv)(viewerEnv.data, true);

@@ -82,7 +82,8 @@ export function createServiceParticipantsReader({ request, apiUrl, offerSid, get
         onDenied();
         return null;
       }
-      if (!response.ok || !response.data) throw new Error('Не удалось загрузить участников офера.');
+      if (!response.ok) throw response;
+      if (!response.data) throw Object.assign(new Error('Нет данных об участниках офера.'), { errorType: 'processing' });
       const data = adaptServiceParticipants(response.data);
       onData(data);
       return data;

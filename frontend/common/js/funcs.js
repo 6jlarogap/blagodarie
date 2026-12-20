@@ -539,20 +539,123 @@
       init.body = form;
     }
 
+    var errorType = 'network';
     try {
       var response = await fetch(requestUrl.toString(), init);
+      errorType = 'processing';
       var contentType = response.headers.get('content-type') || '';
       var responseText = await read_response_text(
         response, options.onProgress, options.onGraphNodes, options.onGraphNodesComplete, options.signal
       );
+      errorType = 'parse';
       var data = contentType.indexOf('application/json') >= 0
         ? JSON.parse(responseText)
         : responseText;
       if (options.signal && options.signal.aborted) throw new Error('Request aborted');
-      return { ok: response.ok, status: response.status, data: data };
+      return response.ok
+        ? { ok: true, status: response.status, data: data }
+        : { ok: false, status: response.status, data: data, errorType: 'http' };
     } catch (e) {
-      return { ok: false, status: 0, data: { message: e && e.message ? e.message : String(e) } };
+      if ((options.signal && options.signal.aborted) || (e && e.name === 'AbortError')) errorType = 'abort';
+      var failure = { ok: false, status: 0, data: { message: e && e.message ? e.message : String(e) }, errorType: errorType };
+      if (response && (errorType === 'parse' || errorType === 'processing')) failure.httpStatus = response.status;
+      return failure;
     }
+  };
+
+  var miniAppErrors = new WeakMap();
+  var miniAppErrorLabels = {
+    network: 'Ошибка сети',
+    parse: 'Не удалось прочитать ответ',
+    processing: 'Не удалось обработать ответ',
+    http: 'Ошибка сервера',
+    unknown: 'Неизвестная ошибка'
+  };
+  var miniAppErrorButtonStyle = 'min-height:48px;min-width:48px;color:inherit;background:transparent';
+
+  window.clearMiniAppError = function clearMiniAppError(target) {
+    var state = miniAppErrors.get(target);
+    if (!state) return;
+    state.panel.remove();
+    miniAppErrors.delete(target);
+  };
+
+  window.showMiniAppError = function showMiniAppError(target, options) {
+    if (!target) return;
+    var error = options.error;
+    if (error && (error.errorType === 'abort' || error.name === 'AbortError')) return;
+    var type = error && error.errorType;
+    if (!Object.prototype.hasOwnProperty.call(miniAppErrorLabels, type)) type = 'unknown';
+    var httpStatus = error && (error.httpStatus || error.status);
+    var status = Number.isInteger(httpStatus) && httpStatus >= 100 && httpStatus <= 599
+      ? ' (HTTP ' + httpStatus + ')' : '';
+    var diagnostic = options.operation + '\n' + miniAppErrorLabels[type] + status;
+    var retry = !options.background && typeof options.retry === 'function' ? options.retry : null;
+    var background = Boolean(options.background);
+    var previous = miniAppErrors.get(target);
+    if (previous && previous.title === options.title && previous.diagnostic === diagnostic
+        && previous.background === background && Boolean(previous.retry) === Boolean(retry)
+        && previous.panel.parentNode === target) {
+      previous.retry = retry;
+      return;
+    }
+
+    window.clearMiniAppError(target);
+    var panel = document.createElement('div');
+    var state = { panel: panel, title: options.title, diagnostic: diagnostic, retry: retry, background: background };
+    var title = document.createElement('div');
+    title.setAttribute('role', 'status');
+    title.textContent = options.title;
+    panel.append(title);
+    if (!background) {
+      panel.style.cssText = 'padding:8px 12px;border:1px solid currentColor;border-radius:8px';
+      if (retry) {
+        var retryButton = document.createElement('button');
+        retryButton.type = 'button';
+        retryButton.textContent = 'Повторить';
+        retryButton.style.cssText = miniAppErrorButtonStyle;
+        retryButton.addEventListener('click', async function () {
+          if (retryButton.getAttribute('aria-disabled') === 'true') return;
+          retryButton.setAttribute('aria-disabled', 'true');
+          try {
+            await state.retry();
+          } catch (error) {
+            if (miniAppErrors.get(target) === state) {
+              window.showMiniAppError(target, { ...options, retry: state.retry, error: error });
+            }
+          } finally {
+            retryButton.removeAttribute('aria-disabled');
+          }
+        });
+        panel.append(retryButton);
+      }
+
+      var details = document.createElement('details');
+      var summary = document.createElement('summary');
+      summary.textContent = 'Подробности';
+      summary.style.cssText = 'min-height:48px;line-height:48px;cursor:pointer';
+      var text = document.createElement('pre');
+      text.textContent = diagnostic;
+      text.style.cssText = 'white-space:pre-wrap;overflow-wrap:anywhere;user-select:text;-webkit-user-select:text';
+      var copy = document.createElement('button');
+      copy.type = 'button';
+      copy.textContent = 'Скопировать';
+      copy.style.cssText = miniAppErrorButtonStyle;
+      var copyStatus = document.createElement('div');
+      copyStatus.setAttribute('role', 'status');
+      copy.addEventListener('click', async function () {
+        try {
+          await navigator.clipboard.writeText(diagnostic);
+          copyStatus.textContent = 'Скопировано';
+        } catch {
+          copyStatus.textContent = 'Выделите текст подробностей и скопируйте вручную.';
+        }
+      });
+      details.append(summary, text, copy, copyStatus);
+      panel.append(details);
+    }
+    miniAppErrors.set(target, state);
+    target.append(panel);
   };
 
   window.api_alert = function api_alert(response, prefix) {

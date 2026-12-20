@@ -91,6 +91,8 @@ function fixture(initialState, shared = false, extra = {}) {
         remove() { removed = true; }
     };
     const window = {
+        clearMiniAppError(target) { target.textContent = ''; },
+        showMiniAppError(target, options) { target.textContent = options.title; },
         L: {map: () => { mapsCreated++; return map; },
             tileLayer: (_, options) => { map.tileAttribution = options.attribution; return layer; },
             control: {zoom: () => layer},
@@ -374,7 +376,7 @@ for (const success of [true, false]) test(`server open ${success ? 'persists' : 
     filter.value = 'new'; filter.listeners.change(); game.markers[0].events.click();
     await new Promise(resolve => setTimeout(resolve, 320)); await settle();
     assert.equal(game.markers.length, success ? 0 : 1);
-    if (!success) assert.equal(game.status.textContent, 'open failed');
+    if (!success) assert.equal(find(game.body, node => node.className === 'dating-action-error').textContent, 'Не удалось выполнить действие.');
     game.release();
     if (success) {
         const again = fixture(saved); await settle();

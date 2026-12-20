@@ -230,6 +230,7 @@
       }
       point.longitude = ((point.longitude + 180) % 360 + 360) % 360 - 180;
       var savedCenter = [center.lat, center.lng], savedZoom = config.map().getZoom();
+      window.clearMiniAppError(el.status);
       picker.busy = true;
       picker.locationRequest = null;
       if (addressSearch && picker.options.personalPoint) addressSearch.close();
@@ -264,7 +265,10 @@
         el.cancel.disabled = el.remove.disabled = false;
         if (el.locate) el.locate.disabled = false;
         if (addressSearch && picker.options.personalPoint) addressSearch.open();
-        setText(el.status, remove ? 'Не удалось убрать точку. Повторите попытку.' : 'Не удалось сохранить точку. Повторите попытку.');
+        window.showMiniAppError(el.status, {
+          title: remove ? 'Не удалось убрать точку.' : 'Не удалось сохранить точку.',
+          operation: 'Изменение точки', error: error
+        });
         return;
       }
       if (picker.options.refresh) await picker.options.refresh(remove);

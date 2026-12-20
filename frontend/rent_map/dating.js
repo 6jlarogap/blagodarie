@@ -56,6 +56,8 @@
         const toolbar = element('div', '', 'dating-toolbar');
         const invitationToken = /^dating_[\w-]+$/.test(startParam || '') ? startParam : '';
         let invitePending = false;
+        let inviteCreationBlocked = false;
+        let inviteRevocationBlocked = false;
         let releaseGame;
 
         panel.hidden = true;
@@ -102,10 +104,10 @@
 
         async function openInvitation() {
             if (!dialog.open) dialog.showModal();
-            if (invitePending) return;
+            if (invitePending || inviteCreationBlocked) return;
             invitePending = true;
+            window.clearMiniAppError(inviteStatus);
             inviteStatus.textContent = 'Загрузка приглашения…';
-            inviteBody.replaceChildren();
             try {
                 const invite = await api('invite/', 'POST', {current_lobby: true});
                 const qr = element('img', '', 'dating-qr');
@@ -128,24 +130,35 @@
                     }),
                     button('Поделиться', () => shareInvitation(invite.url)),
                     button('Отозвать ссылку', async () => {
-                        if (invitePending) return;
+                        if (invitePending || inviteRevocationBlocked) return;
                         invitePending = true;
+                        window.clearMiniAppError(inviteStatus);
                         try {
                             await api('invite/', 'DELETE', undefined, {current_lobby: 1});
                             inviteBody.replaceChildren(button('Создать приглашение', openInvitation));
                             inviteStatus.textContent = 'Ссылка отозвана.';
-                        } catch {
-                            inviteStatus.textContent = 'Не удалось отозвать ссылку. Попробуйте ещё раз.';
+                        } catch (error) {
+                            const status = Number(error && (error.httpStatus || error.status));
+                            if (!(status >= 400 && status < 500)) inviteRevocationBlocked = true;
+                            window.showMiniAppError(inviteStatus, {
+                                title: status >= 400 && status < 500 ? 'Не удалось отозвать приглашение.' : 'Не удалось подтвердить отзыв приглашения.',
+                                operation: 'Отзыв приглашения', error
+                            });
                         } finally {
                             invitePending = false;
                         }
                     })
                 );
+                inviteBody.replaceChildren();
                 inviteBody.append(qr, field('Ссылка приглашения', url), actions);
                 inviteStatus.textContent = '';
-            } catch {
-                inviteBody.replaceChildren(button('Повторить', openInvitation));
-                inviteStatus.textContent = 'Не удалось загрузить приглашение.';
+            } catch (error) {
+                const status = Number(error && (error.httpStatus || error.status));
+                if (!(status >= 400 && status < 500)) inviteCreationBlocked = true;
+                window.showMiniAppError(inviteStatus, {
+                    title: status >= 400 && status < 500 ? 'Не удалось создать приглашение.' : 'Не удалось подтвердить создание приглашения.',
+                    operation: 'Создание приглашения', error
+                });
             } finally {
                 invitePending = false;
             }

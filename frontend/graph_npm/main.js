@@ -560,9 +560,19 @@ import { mergeGraphLinks, mergeGraphNodes } from './progressive-graph.js';
     let graph_link_count = 0;
 
     function set_graph_loading(text, failed = false) {
+        window.clearMiniAppError(graph_loading);
+        graph_loading_text.hidden = false;
         graph_loading_text.textContent = text;
         graph_loading.hidden = false;
         graph_loading_retry.hidden = !failed;
+    }
+
+    function show_graph_error(title, operation, error, retry) {
+        if (error?.name === 'AbortError' || error?.errorType === 'abort') return;
+        graph_loading.hidden = false;
+        graph_loading_text.hidden = true;
+        graph_loading_retry.hidden = true;
+        window.showMiniAppError(graph_loading, {title, operation, error, retry});
     }
 
     function update_graph_loading(progress) {
@@ -572,7 +582,29 @@ import { mergeGraphLinks, mergeGraphNodes } from './progressive-graph.js';
     }
 
     function hide_graph_loading() {
+        window.clearMiniAppError(graph_loading);
         graph_loading.hidden = true;
+    }
+
+    const graph_update_error = document.createElement('div');
+    graph_loading.after(graph_update_error);
+    let service_graph_ready = false;
+
+    async function refresh_service_graph() {
+        try {
+            await service_reader.refresh();
+        } catch (error) {
+            if (service_graph_ready) {
+                window.showMiniAppError(graph_update_error, {
+                    title: 'Не удалось обновить участников офера.',
+                    operation: 'Обновление участников офера',
+                    error,
+                    background: true,
+                });
+                return;
+            }
+            show_graph_error('Не удалось загрузить участников офера.', 'Загрузка участников офера', error, refresh_service_graph);
+        }
     }
 
     function anchor_viewer_node(nodeObject, node) {
@@ -771,7 +803,10 @@ import { mergeGraphLinks, mergeGraphNodes } from './progressive-graph.js';
         service_context_node.hidden = false;
         document.title = service_context_node.textContent + ' · Благо Рода';
         data = { ...data, nodes: mergeGraphNodes([], scoped.nodes, presentation_viewer), links: scoped.links };
-        if (!graph_mounted) return;
+        if (!graph_mounted) {
+            service_graph_ready = true;
+            return;
+        }
         if (selected_id !== undefined) {
             const updated = data.nodes.find(node => String(node.id) === String(selected_id));
             if (updated) show_popup(updated);
@@ -779,6 +814,9 @@ import { mergeGraphLinks, mergeGraphNodes } from './progressive-graph.js';
         }
         set_graph_data(data);
         trust_path_button.hidden = true;
+        window.clearMiniAppError(graph_update_error);
+        if (!service_graph_ready && !graph_loading_active) hide_graph_loading();
+        service_graph_ready = true;
     }
 
     function update_trust_path_visibility() {
@@ -1326,7 +1364,15 @@ import { mergeGraphLinks, mergeGraphNodes } from './progressive-graph.js';
                                 }
                             }
                         );
+                        if (!api_response.ok) {
+                            window.showMiniAppError(graph_update_error, {
+                                title: 'Не удалось подтвердить изменение профиля. Перед повтором проверьте профиль.',
+                                operation: 'Изменение профиля',
+                                error: api_response,
+                            });
+                        }
                         if (api_response.ok) {
+                            window.clearMiniAppError(graph_update_error);
                             node.complete = true;
                             for (const [id, node_] of Object.entries(api_response.data.targets_by_id)) {
                                 if ('id' in node_) {
@@ -1644,12 +1690,26 @@ import { mergeGraphLinks, mergeGraphNodes } from './progressive-graph.js';
                 return;
             }
         }
+        if (this.disabled) return;
+        this.disabled = true;
+        const profile_error_target = document.getElementById('id_form_parent_wrap');
+        window.clearMiniAppError(profile_error_target);
+        try {
         graph_container.style.cursor = 'wait';
         const url = new URL(api_url + '/api/profile');
         url.searchParams.set('uuid_owner', auth_data.user_uuid);
         url.searchParams.set('name_iexact', first_name);
         let api_response = await api_request(url, {auth_token: auth_data.auth_token});
-        if (api_response.ok  && api_response.data.length) {
+        if (!api_response.ok || !Array.isArray(api_response.data)) {
+            window.showMiniAppError(profile_error_target, {
+                title: 'Не удалось проверить существующие профили.',
+                operation: 'Проверка существующих профилей',
+                error: api_response.ok ? {errorType: 'processing'} : api_response,
+            });
+            graph_container.style.cursor = null;
+            return;
+        }
+        if (api_response.data.length) {
             graph_container.style.cursor = null;
             alert("Есть уже человек с таким ФИО среди Ваших собственных профилей. Вы наверняка ошиблись!");
             return;
@@ -1667,7 +1727,12 @@ import { mergeGraphLinks, mergeGraphNodes } from './progressive-graph.js';
                 comment: comment,
                 fmt: '3d-force-graph',
         }});
-        if (api_alert(api_response)) {
+        if (!api_response.ok) {
+            window.showMiniAppError(profile_error_target, {
+                title: 'Не удалось подтвердить создание профиля. Перед повтором проверьте список профилей.',
+                operation: 'Создание профиля',
+                error: api_response,
+            });
             graph_container.style.cursor = null;
             return;
         }
@@ -1760,7 +1825,12 @@ import { mergeGraphLinks, mergeGraphNodes } from './progressive-graph.js';
                         user_id_to: node.parents.mother,
                         fmt: '3d-force-graph',
                 }});
-                if (api_alert(api_response, 'Ошибка. Профиль создан, задан его папа, а с мамой возникла проблема')) {
+                if (!api_response.ok) {
+                    window.showMiniAppError(profile_error_target, {
+                        title: 'Профиль создан, отец указан. Не удалось подтвердить добавление матери.',
+                        operation: 'Добавление матери',
+                        error: api_response,
+                    });
                     graph_container.style.cursor = null;
                     return;
                 }
@@ -1792,8 +1862,11 @@ import { mergeGraphLinks, mergeGraphNodes } from './progressive-graph.js';
             }
             set_graph_data(get_pruned_tree());
         }
-        graph_container.style.cursor = null;
         $('#id_form_parent_wrap').css("display", "none");
+        } finally {
+            graph_container.style.cursor = null;
+            this.disabled = false;
+        }
     });
 
     $('#id_parent_name').on('input', function() {
@@ -1904,9 +1977,6 @@ import { mergeGraphLinks, mergeGraphNodes } from './progressive-graph.js';
         trust_path_button.addEventListener('click', toggle_trust_path);
         graph_loading_retry.addEventListener('click', () => window.location.reload());
         if (service_mode) {
-            const refresh_service_graph = () => {
-                service_reader.refresh().catch(() => set_graph_loading('Не удалось обновить участников офера.'));
-            };
             window.addEventListener('focus', refresh_service_graph);
             document.addEventListener('visibilitychange', () => {
                 if (document.visibilityState === 'visible') refresh_service_graph();
@@ -1994,9 +2064,7 @@ import { mergeGraphLinks, mergeGraphNodes } from './progressive-graph.js';
             const scoped = await service_reader.refresh();
             api_response = { ok: true, data: scoped ? { nodes: scoped.nodes, links: scoped.links } : data };
         } catch (error) {
-            clear_service_graph();
-            set_graph_loading(error.message || 'Не удалось загрузить участников офера.', true);
-            api_response = { ok: true, data };
+            api_response = { ok: true, data, service_error: error };
         }
     } else {
         try { api_response = await api_request(
@@ -2012,7 +2080,7 @@ import { mergeGraphLinks, mergeGraphNodes } from './progressive-graph.js';
             }
         ); } catch (error) {
             if (graph_load_controller.signal.aborted) return;
-            set_graph_loading(error.message || 'Не удалось загрузить граф.', true);
+            show_graph_error('Не удалось загрузить граф.', 'Загрузка графа', error, () => window.location.reload());
             return;
         }
     }
@@ -2062,7 +2130,9 @@ import { mergeGraphLinks, mergeGraphNodes } from './progressive-graph.js';
             set_graph_data(data, true);
             try { await append_graph_links(snapshot_links); }
             catch (error) {
-                if (!graph_load_controller.signal.aborted) set_graph_loading(error.message || 'Не удалось загрузить связи.', true);
+                if (!graph_load_controller.signal.aborted) {
+                    show_graph_error('Не удалось загрузить связи.', 'Загрузка связей графа', error, () => window.location.reload());
+                }
                 return;
             }
         }
@@ -2071,9 +2141,13 @@ import { mergeGraphLinks, mergeGraphNodes } from './progressive-graph.js';
         const reduced_motion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
         Graph.cooldownTicks(reduced_motion ? 0 : 60);
         if (!reduced_motion) Graph.d3ReheatSimulation();
-        if (!(service_mode && service_denied)) hide_graph_loading();
+        if (api_response.service_error) {
+            show_graph_error('Не удалось загрузить участников офера.', 'Загрузка участников офера', api_response.service_error, refresh_service_graph);
+        } else if (!(service_mode && service_denied)) {
+            hide_graph_loading();
+        }
     } else {
-        set_graph_loading('Не удалось загрузить граф.', true);
+        show_graph_error('Не удалось загрузить граф.', 'Загрузка графа', api_response, () => window.location.reload());
     }
 // ----------
 })();

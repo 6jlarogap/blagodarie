@@ -207,7 +207,18 @@
     el.stateMessage.classList.toggle('is-error', Boolean(isError));
   }
 
+  function mapLoadErrorTarget() {
+    var target = el.stateMessage.nextElementSibling;
+    if (!target || !target.classList.contains('map-load-error')) {
+      target = document.createElement('div');
+      target.className = 'map-load-error';
+      el.stateMessage.after(target);
+    }
+    return target;
+  }
+
   function setMapStatus(message) {
+    window.clearMiniAppError(el.mapStatus);
     setText(el.mapStatus, message || '');
   }
 
@@ -257,9 +268,16 @@
     node.appendChild(errorBody);
   }
 
-  function setMapError(message) {
-    setMapStatus(message);
-    appendMapErrorCopy(el.mapStatus);
+  function setMapError(title, error, retry, background) {
+    setMapStatus('');
+    window.showMiniAppError(el.mapStatus, {
+      title: title, operation: 'Карта', error: error, retry: retry, background: background
+    });
+  }
+
+  function mapWriteOutcomeUncertain(error) {
+    var status = Number(error && (error.httpStatus || error.status));
+    return !(status >= 400 && status < 500);
   }
 
   function setLoading(isLoading) {
@@ -764,8 +782,7 @@
   async function loadRentals() {
     setLoading(true);
     setMessage('Загрузка объявлений...', false);
-    setMapStatus('');
-    renderLoading();
+    var errorTarget = mapLoadErrorTarget();
     updateUrlState();
     try {
       var results = await Promise.all([
@@ -774,11 +791,13 @@
       ]);
       var search = results[0];
       var points = results[1];
-      if (!search.ok) throw new Error(responseMessage(search, 'Не удалось загрузить объявления'));
-      if (!points.ok) throw new Error(responseMessage(points, 'Не удалось загрузить точки на карте'));
+      if (!search.ok) throw search;
+      if (!points.ok) throw points;
 
       state.offers = await ensureSelectedOffer((search.data && search.data.offers) || []);
       state.points = (points.data && points.data.points) || [];
+      window.clearMiniAppError(errorTarget);
+      setMapStatus('');
       renderListings(state.offers);
       renderMap(state.points, [
         Number(points.data && points.data.lat_avg) || MOSCOW[0],
@@ -799,10 +818,13 @@
         setMessage('Уточните тип снаряжения в фильтре.', false);
       }
     } catch (error) {
-      setMessage(error && error.message ? error.message : 'Не удалось загрузить прокат.', true);
-      setMapError('Ошибка загрузки карты проката.');
-      renderListings([]);
-      renderMap([], MOSCOW);
+      setMessage('', false);
+      window.showMiniAppError(errorTarget, {
+        title: 'Не удалось загрузить прокат',
+        operation: 'Загрузка карты проката',
+        error: error,
+        retry: loadRentals
+      });
     } finally {
       setLoading(false);
     }
@@ -851,9 +873,9 @@
     if (!state.auth || !state.auth.auth_token) throw new Error('Откройте знакомства из Telegram.');
     var result = await serviceAuthRequest(path, options);
     if (!result.ok) {
-      var error = new Error(result.data && (result.data.message || result.data.detail || result.data.error) ||
-        'Не удалось выполнить действие. Попробуйте ещё раз.');
-      error.status = result.status;
+      var error = new Error('Не удалось выполнить действие.');
+      error.status = result.httpStatus || result.status;
+      error.errorType = result.errorType;
       throw error;
     }
     return result.data;
@@ -1016,10 +1038,13 @@
           setMapStatus('Предложение отправлено в Telegram');
           return;
         }
-        setMapError(response && response.data && response.data.detail ||
-          'Не удалось отправить предложение. Попробуйте ещё раз.');
+        setMapError('Не удалось отправить предложение. Проверьте список отправленных предложений перед повторной отправкой.', response);
+        link.disabled = mapWriteOutcomeUncertain(response);
+        return;
       } catch (_error) {
-        setMapError('Не удалось отправить предложение. Попробуйте ещё раз.');
+        setMapError('Не удалось отправить предложение. Проверьте список отправленных предложений перед повторной отправкой.', _error);
+        link.disabled = mapWriteOutcomeUncertain(_error);
+        return;
       }
       link.disabled = false;
     });
@@ -1059,7 +1084,7 @@
     renderServiceOwnPoint();
   }
 
-  async function loadServiceProfile() {
+  async function loadServiceProfile(onFailure) {
     if (!state.auth || !state.auth.auth_token || !state.auth.user_uuid) return false;
     var response = await serviceAuthRequest('/api/profile', { params: { uuid: state.auth.user_uuid } });
     var profile = response.data && (response.data.profile || response.data);
@@ -1069,6 +1094,7 @@
         el.serviceSetPoint.hidden = el.serviceSetPoint.disabled = true;
         el.serviceCandidatePin.hidden = true;
       }
+      if (onFailure) onFailure(response);
       return false;
     }
     if (!profile) return false;
@@ -1077,6 +1103,7 @@
     state.serviceOwnPoint = serviceCoordinates(profile) ? profile : null;
     el.profilePointShow.hidden = !state.serviceOwnPoint;
     renderServiceOwnPoint();
+    window.clearMiniAppError(el.profilePointInfo);
     setText(el.profilePointInfo, '');
     el.profilePointControl.hidden = false;
     setText(el.profilePointEdit.firstElementChild || el.profilePointEdit,
@@ -1128,6 +1155,7 @@
     if (options.onSave && state.mapPointPicker) return;
     if (!state.map || !state.auth || !state.auth.auth_token || !state.auth.user_uuid || state.serviceWriteDenied) return;
     var coords = options.coords || serviceCoordinates(state.serviceOwnPoint);
+    var pointWriteUncertain = false;
     if (options.onSave) state.map.closePopup();
     openMapPointPicker({
       coords: coords, remove: options.onSave ? false : Boolean(coords), personalPoint: true, keepCenter: options.onSave ? !coords : true,
@@ -1135,18 +1163,39 @@
       required: !options.onSave && state.groupMapMode && !coords, requiredAfterRemove: state.groupMapMode,
       info: state.groupMapMode ? 'Ваша точка будет видна другим участникам.' : '',
       write: async function (remove, point) {
-        var response = await serviceAuthRequest('/api/profile', { method: 'PUT', json: Object.assign({ uuid: state.auth.user_uuid }, remove ? { latitude: null, longitude: null } : point) });
-        if (response.status === 401 || response.status === 403) {
+        var response = null;
+        var alreadySaved = false;
+        if (pointWriteUncertain) {
+          var profileRead = await serviceAuthRequest('/api/profile', { params: { uuid: state.auth.user_uuid } });
+          if (profileRead.status === 401 || profileRead.status === 403) {
+            response = profileRead;
+          } else {
+            if (!profileRead.ok || !profileRead.data) throw profileRead;
+            var profile = profileRead.data.profile || profileRead.data;
+            if (!profile || typeof profile !== 'object') throw new Error('profile state unavailable');
+            var currentPoint = serviceCoordinates(profile);
+            alreadySaved = remove ? !currentPoint : currentPoint && currentPoint[0] === Number(point.latitude) && currentPoint[1] === Number(point.longitude);
+            pointWriteUncertain = false;
+          }
+        }
+        if (!alreadySaved && !response) {
+          pointWriteUncertain = true;
+          response = await serviceAuthRequest('/api/profile', { method: 'PUT', json: Object.assign({ uuid: state.auth.user_uuid }, remove ? { latitude: null, longitude: null } : point) });
+          if (response.status >= 400 && response.status < 500) pointWriteUncertain = false;
+        }
+        if (response && (response.status === 401 || response.status === 403)) {
+          pointWriteUncertain = false;
           state.serviceWriteDenied = true;
           if (!state.serviceParticipantsMode) el.serviceSetPoint.hidden = el.serviceSetPoint.disabled = true;
           el.profilePointEdit.hidden = true;
           state.mapPointPicker.busy = false;
           closeMapPointPicker(true);
           setText(el.profilePointInfo, 'Нет доступа к изменению личной точки.');
-          setMapError('Нет доступа для сохранения точки.');
+          setMapError('Нет доступа для сохранения точки.', response);
           return;
         }
-        if (!response.ok) throw new Error('write failed');
+        if (response && !response.ok) throw response;
+        pointWriteUncertain = false;
         if (state.groupScope) {
           state.groupRequestId = (state.groupRequestId || 0) + 1;
         }
@@ -1408,9 +1457,10 @@
     return card;
   }
 
-  function appendMeetupMarks(parent, values, fields, write) {
+  function appendMeetupMarks(parent, values, fields, write, read) {
     var status = document.createElement('span');
     status.setAttribute('role', 'status');
+    var writeUncertain = false;
     var buttons = fields.map(function (field) {
       var button = document.createElement('button');
       button.type = 'button';
@@ -1418,25 +1468,44 @@
       button.textContent = field[1];
       button.setAttribute('aria-pressed', String(values[field[0]] === true));
       button.addEventListener('click', async function () {
+        if (writeUncertain) return;
         buttons.forEach(function (item) { item.disabled = true; });
-        status.textContent = '';
+        window.clearMiniAppError(status);
         try {
           var response = await write(field[0], !values[field[0]]);
-          if (!response.ok || !response.data) throw new Error('mark failed');
-          fields.forEach(function (item, index) {
-            values[item[0]] = response.data[item[0]] === true;
-            buttons[index].setAttribute('aria-pressed', String(values[item[0]]));
-          });
-        } catch (error) {
-          status.textContent = 'Не удалось сохранить отметку. Попробуйте ещё раз.';
-        } finally {
+          if (!response || !response.ok || !validMarks(response.data)) throw response || new Error('mark failed');
+          applyMarks(response.data);
           buttons.forEach(function (item) { item.disabled = false; });
+        } catch (error) {
+          writeUncertain = mapWriteOutcomeUncertain(error);
+          window.showMiniAppError(status, {
+            title: 'Не удалось сохранить отметку.', operation: 'Изменение отметки группы',
+            error: error, retry: writeUncertain && read ? reconcile : undefined
+          });
+          if (!writeUncertain) buttons.forEach(function (item) { item.disabled = false; });
         }
       });
       parent.appendChild(button);
       return button;
     });
     parent.appendChild(status);
+    function validMarks(data) {
+      return Boolean(data) && fields.every(function (item) { return typeof data[item[0]] === 'boolean'; });
+    }
+    function applyMarks(data) {
+      fields.forEach(function (item, index) {
+        values[item[0]] = data[item[0]];
+        buttons[index].setAttribute('aria-pressed', String(values[item[0]]));
+      });
+    }
+    async function reconcile() {
+      var response = await read();
+      if (!response || !response.ok || !validMarks(response.data)) throw response || new Error('mark state unavailable');
+      applyMarks(response.data);
+      writeUncertain = false;
+      window.clearMiniAppError(status);
+      buttons.forEach(function (item) { item.disabled = false; });
+    }
   }
 
   function groupProfilePopup(point, marker) {
@@ -1527,7 +1596,7 @@
           return serviceAuthRequest('/api/group/evening/meetups/', {
             method: 'POST', json: { action: 'person', target_uuid: point.uuid, mark: mark, value: value }
           });
-        });
+        }, function () { return serviceAuthRequest('/api/group/evening/meetups/', { params: { target_uuid: point.uuid } }); });
         if (marker.isPopupOpen()) marker.getPopup().update();
       }).catch(function () {});
     }
@@ -1926,7 +1995,11 @@
             if (!state.serviceDenied && !state.serviceParticipantRoster) showParticipantRoster(roster);
             throw error;
           }
-          if (!current || !participantCanWrite(current) || state.serviceDenied || (remove && !current.viewer_has_point)) throw new Error('access denied');
+          if (!current || !participantCanWrite(current) || state.serviceDenied) throw new Error('access denied');
+          if (remove && !current.viewer_has_point) return;
+          var viewer = (current.participants || []).find(function (node) { return node.is_viewer; });
+          var saved = viewer && viewer.meeting_point;
+          if (!remove && saved && Number(saved.latitude) === Number(point.latitude) && Number(saved.longitude) === Number(point.longitude)) return;
           var response = await serviceAuthRequest('/api/service/participant-point', {
             method: remove ? 'DELETE' : 'PUT', json: remove ? { offer_sid: state.serviceOfferSid } : Object.assign({ offer_sid: state.serviceOfferSid }, point)
           });
@@ -1935,7 +2008,7 @@
             clearParticipantData('Нет доступа к участникам этого предложения.');
             return;
           }
-          if (!response.ok) throw new Error('write failed');
+          if (!response.ok) throw response;
           state.serviceRequestId += 1;
           (current.participants || []).forEach(function (node) {
             if (remove && (node.is_viewer || !current.viewer_is_executor)) delete node.meeting_point;
@@ -1979,17 +2052,17 @@
     });
     state.map.on('moveend', function () { updateServiceUrl(); });
     window.addEventListener('focus', function () {
-      return loadServiceParticipants().catch(function (error) { setMapError(error.message); });
+      return loadServiceParticipants().catch(function (error) { setMapError('Не удалось загрузить участников предложения.', error); });
     });
     document.addEventListener('visibilitychange', function () {
       if (document.visibilityState === 'visible') {
-        return loadServiceParticipants().catch(function (error) { setMapError(error.message); });
+        return loadServiceParticipants().catch(function (error) { setMapError('Не удалось загрузить участников предложения.', error); });
       }
     });
     try {
       await loadServiceParticipants();
     } catch (error) {
-      setMapError(error.message || 'Не удалось загрузить участников предложения.');
+      setMapError('Не удалось загрузить участников предложения.', error);
     }
   }
 
@@ -2193,17 +2266,19 @@
           });
         } else if (point.uuid) {
           var markingMeeting = false;
+          var meetingMarkUncertain = false;
           marker.on('dblclick', async function (event) {
             if (event.originalEvent) window.L.DomEvent.stopPropagation(event.originalEvent);
-            if (markingMeeting || !state.auth || !state.auth.auth_token) return;
+            if (markingMeeting || meetingMarkUncertain || !state.auth || !state.auth.auth_token) return;
             markingMeeting = true;
             try {
               var response = await serviceAuthRequest('/api/group/evening/meetups/', {
                 method: 'POST', json: { action: 'person', target_uuid: point.uuid, mark: 'meet', value: true }
               });
-              if (!response.ok) throw new Error('mark failed');
+              if (!response.ok) throw response;
             } catch (error) {
-              setMapError('Не удалось сохранить отметку. Повторите попытку.');
+              meetingMarkUncertain = mapWriteOutcomeUncertain(error);
+              setMapError('Не удалось сохранить отметку.', error, meetingMarkUncertain ? async function () { var marks = await serviceAuthRequest('/api/group/evening/meetups/', { params: { target_uuid: point.uuid } }); if (!marks.ok || typeof (marks.data && marks.data.meet) !== 'boolean') return; meetingMarkUncertain = marks.data.meet; setMapStatus(''); } : undefined);
             } finally { markingMeeting = false; }
           });
           marker.bindPopup(document.createElement('div'));
@@ -2339,8 +2414,7 @@
       return true;
     } catch (error) {
       if (requestId === state.groupRequestId && !state.groupEveningVisible) {
-        setMapError('Не удалось обновить точки группы. Повторите загрузку.');
-        el.groupPointsRetry.hidden = false;
+        setMapError('Не удалось обновить точки группы.', error, function () { return loadGroupPoints(true); });
       }
       return false;
     } finally {
@@ -2899,7 +2973,7 @@
                 fields, { action: action }, sharedAction ? { public_id: place.public_id } : { event_id: place.id },
                 place.owned && !sharedAction && action === 'place' ? { mine: true } : {})
             });
-            if (!response.ok) throw new Error('write failed');
+            if (!response.ok) throw response;
             if (request !== eveningRequest || !eveningActive) return;
             var marks = response.data || {};
             var liked = typeof marks.liked === 'boolean' ? marks.liked : fields && fields.value;
@@ -2914,7 +2988,13 @@
               return;
             }
           } catch (error) {
-            status.textContent = 'Не удалось сохранить изменение. Повторите попытку.';
+            var uncertain = mapWriteOutcomeUncertain(error);
+            status.textContent = '';
+            window.showMiniAppError(status, {
+              title: 'Не удалось сохранить изменение.', operation: 'Изменение встречи', error: error,
+              retry: uncertain ? loadEvening : undefined
+            });
+            if (uncertain) return;
           }
           Array.from(actions.children).forEach(function (control) { control.disabled = false; });
           if (hadFocus && document.activeElement === document.body && button.isConnected) button.focus({ preventScroll: true });
@@ -3060,9 +3140,22 @@
         renderServiceOwnPoint();
       }
     }
+    var uncertainMeetupWrites = new Set();
     function openMeetupPointPicker(place) {
       if (!eveningActive || !state.auth || !state.auth.auth_token || state.mapPointPicker) return;
       var selection = eveningSelection, params = groupMapParams();
+      var writeKey = JSON.stringify([params, eveningChatId, place ? place.id : null]);
+      if (uncertainMeetupWrites.has(writeKey)) {
+        setMapError('Проверьте список ивентов перед повторным сохранением.', undefined, async function () {
+          if (!eveningActive || selection !== eveningSelection) return;
+          if (await reloadMeetupSelection() === true && eveningActive && selection === eveningSelection) {
+            uncertainMeetupWrites.delete(writeKey);
+            setMapStatus('Проверьте список ивентов перед повторным сохранением.');
+          }
+        });
+        return;
+      }
+      var uncertainError;
       openMapPointPicker({
         evening: true,
         coords: place ? serviceCoordinates(place) : null,
@@ -3071,11 +3164,20 @@
         info: 'Выберите точку на карте и нажмите «Сохранить».',
         write: async function (remove, point) {
           if (!eveningActive || selection !== eveningSelection) throw new Error('group changed');
-          var response = await serviceAuthRequest('/api/group/evening/meetups/', {
-            method: 'POST', json: Object.assign({}, params, point, place
-              ? { action: 'move', event_id: place.id } : { action: 'create' })
-          });
-          if (!response.ok) throw new Error('write failed');
+          if (uncertainMeetupWrites.has(writeKey)) throw uncertainError || new Error('write outcome unknown');
+          try {
+            var response = await serviceAuthRequest('/api/group/evening/meetups/', {
+              method: 'POST', json: Object.assign({}, params, point, place
+                ? { action: 'move', event_id: place.id } : { action: 'create' })
+            });
+            if (!response.ok) throw response;
+          } catch (error) {
+            if (mapWriteOutcomeUncertain(error)) {
+              uncertainError = error;
+              uncertainMeetupWrites.add(writeKey);
+            }
+            throw error;
+          }
         },
         refresh: function () {
           if (eveningActive && selection === eveningSelection) return reloadMeetupSelection();
@@ -3085,15 +3187,26 @@
 
     function editEvening(coords) {
       var eventChat = eveningChatId, selection = eveningSelection;
+      var pointWriteUncertain = false;
       if (!eveningActive || !eventChat || !state.auth || !state.auth.auth_token) return;
       openMapPointPicker({
         coords: coords || eveningOwnCoords, keepCenter: eveningOwn && !coords, remove: eveningOwn, evening: true,
         write: async function (remove, point) {
           if (!eveningActive || selection !== eveningSelection) throw new Error('group changed');
+          if (pointWriteUncertain) {
+            var refreshed = await loadEvening();
+            if (!refreshed || !eveningActive || selection !== eveningSelection) throw new Error('load failed');
+            var alreadySaved = remove ? !eveningOwn : eveningOwnCoords && eveningOwnCoords[0] === Number(point.latitude) && eveningOwnCoords[1] === Number(point.longitude);
+            pointWriteUncertain = false;
+            if (alreadySaved) return;
+          }
+          pointWriteUncertain = true;
           var response = await serviceAuthRequest('/api/group/evening/', {
             method: remove ? 'DELETE' : 'PUT', json: remove ? { chat_id: eventChat } : Object.assign({ chat_id: eventChat }, point)
           });
-          if (!response.ok) throw new Error('write failed');
+          if (response.status >= 400 && response.status < 500) pointWriteUncertain = false;
+          if (!response.ok) throw response;
+          pointWriteUncertain = false;
         },
         refresh: function () { if (eveningActive && selection === eveningSelection) return loadEvening(); }
       });
@@ -3188,12 +3301,13 @@
           try {
             if (request !== eveningRequest || !eveningActive) return;
             var response = await serviceAuthRequest('/api/group/evening/', { method: mine ? 'DELETE' : 'PUT', json: { chat_id: eventChat, offer_sid: offer.offer_sid } });
-            if (!response.ok) throw new Error('write failed');
+            if (!response.ok) throw response;
             if (request === eveningRequest && eveningActive) await loadEvening();
           } catch (error) {
             if (request === eveningRequest && eveningActive) {
-              interest.disabled = false;
-              setMapError('Не удалось сохранить интерес. Повторите попытку.');
+              var uncertain = mapWriteOutcomeUncertain(error);
+              if (!uncertain) interest.disabled = false;
+              setMapError('Не удалось сохранить интерес.', error, uncertain ? loadEvening : undefined);
             }
           }
         });
@@ -3317,7 +3431,9 @@
         state.renderEvening();
         setMapStatus(offers.length ? '' : 'У группы пока нет предложений.');
       } catch (error) {
-        if (request === eveningRequest && groupOffersActive) setMapError('Не удалось загрузить предложения группы.');
+        if (request === eveningRequest && groupOffersActive) {
+          setMapError('Не удалось загрузить предложения группы.', error, loadGroupOffers);
+        }
       }
     }
 
@@ -3330,12 +3446,6 @@
       var params = Object.assign({}, offerParams, { scope: 'world' });
       var filter = meetupFilter.value, mine = filter === 'mine';
       var offerChat = filter === 'all' ? offerGroupChat() : '';
-      eveningBounds = null;
-      meetupData = null;
-      meetupResult.hidden = true;
-      eveningMarkers.forEach(function (marker) { state.map.removeLayer(marker); });
-      eveningMarkers = [];
-      meetupEventMarkers = [];
       eveningControls();
       meetupBusy = false;
       meetupGo.disabled = false;
@@ -3356,7 +3466,8 @@
         var serverNow = Date.parse(response && response.data && response.data.server_time);
         if (!Number.isFinite(serverNow)) serverNow = fetchedAt;
         var meetups = results[2];
-        meetupData = meetups && meetups.ok && meetups.data && Array.isArray(meetups.data.events) ? meetups.data : null;
+        if (!meetups || !meetups.ok || !meetups.data || !Array.isArray(meetups.data.events)) throw meetups || new Error('load failed');
+        meetupData = meetups.data;
         var sharedResponse = results[3];
         var sharedEvent = sharedResponse && sharedResponse.ok && sharedResponse.data && sharedResponse.data.event;
         var sharedPlace = sharedEvent && sharedEvent.public_id === selectedEvent ? sharedEvent : null;
@@ -3364,6 +3475,8 @@
         if (sharedPlace && !meetupData) meetupData = { events: [], assignment: null };
         function renderEvening() {
           if (!eveningActive || request !== eveningRequest) return;
+          eveningBounds = null;
+          meetupResult.hidden = true;
           eveningMarkers.forEach(function (marker) { state.map.removeLayer(marker); });
           eveningMarkers = [];
           meetupEventMarkers = [];
@@ -3406,9 +3519,10 @@
               icon: eveningEventIcon(place, assignedEvent)
             });
             var selectingEvent = false;
+            var selectionUncertain = false;
             marker.on('dblclick', async function (event) {
               if (event.originalEvent) window.L.DomEvent.stopPropagation(event.originalEvent);
-              if (selectingEvent || place.liked || place.read_only || place.status !== 'enabled' || request !== eveningRequest || !eveningActive) return;
+              if (selectingEvent || selectionUncertain || place.liked || place.read_only || place.status !== 'enabled' || request !== eveningRequest || !eveningActive) return;
               selectingEvent = true;
               try {
                 var sharedAction = isSharedEvent;
@@ -3417,12 +3531,14 @@
                     sharedAction ? { public_id: place.public_id } : { event_id: place.id },
                     place.owned && !sharedAction ? { mine: true } : {})
                 });
-                if (!response.ok) throw new Error('mark failed');
+                if (!response.ok) throw response;
+                selectionUncertain = false;
                 if (request !== eveningRequest || !eveningActive) return;
                 place.liked = true;
                 marker.setIcon(eveningEventIcon(place, assignedEvent));
               } catch (error) {
-                setMapError('Не удалось сохранить отметку. Повторите попытку.');
+                selectionUncertain = mapWriteOutcomeUncertain(error);
+                setMapError('Не удалось сохранить отметку.', error, selectionUncertain ? loadEvening : undefined);
               } finally { selectingEvent = false; }
             });
             var event = { id: place.id, coords: coords, marker: marker, matchesFilter: !isSharedEvent || sharedPlaceMatches,
@@ -3542,7 +3658,7 @@
       } catch (error) {
         if (request === eveningRequest && eveningActive) {
           $('groupFit').hidden = true;
-          setMapError('Не удалось загрузить места на вечер. Откройте режим повторно.');
+          setMapError('Не удалось загрузить места на вечер.', error, loadEvening, Boolean(meetupData));
         }
       }
     }
@@ -3649,22 +3765,29 @@
     });
     async function loadProfile() {
       var loaded = false;
-      try { loaded = await loadServiceProfile(); } catch (error) { /* Show retry below. */ }
+      var failure;
+      try { loaded = await loadServiceProfile(function (error) { failure = error; }); }
+      catch (error) { failure = error; }
       el.profilePointMenu.hidden = false;
       el.profilePointEdit.hidden = !loaded || Boolean(state.serviceOwnPoint) || eveningActive || !state.auth || !state.auth.auth_token;
       setText(el.profilePointEdit.firstElementChild || el.profilePointEdit, 'Я здесь');
-      el.groupProfileRetry.hidden = loaded;
-      if (!loaded) setText(el.profilePointInfo, 'Не удалось загрузить личную точку. Повторите попытку.');
+      el.groupProfileRetry.hidden = true;
+      if (!loaded) window.showMiniAppError(el.profilePointInfo, {
+        title: 'Не удалось загрузить личную точку.', operation: 'Загрузка профиля',
+        error: failure || new Error('profile unavailable'), retry: retryProfile
+      });
+      else window.clearMiniAppError(el.profilePointInfo);
       return loaded;
     }
-    el.groupProfileRetry.addEventListener('click', async function () {
+    async function retryProfile() {
       if (await loadProfile()) {
         el.groupGraphLink.hidden = true;
         el.groupPeople.hidden = false;
         if (state.serviceOwnPoint) await loadGroupPoints(true);
         else openProfilePointPicker();
       }
-    });
+    }
+    el.groupProfileRetry.hidden = true;
     var telegram = window.Telegram && window.Telegram.WebApp;
     if (telegram && telegram.isVersionAtLeast && telegram.isVersionAtLeast('8.0') && telegram.requestFullscreen) {
       try { telegram.requestFullscreen(); } catch (error) { /* Expanded view remains available. */ }
@@ -3973,14 +4096,14 @@
         }
       }
     } catch (error) {
-      setMapError(error.message || 'Не удалось загрузить карту предложений.');
+      setMapError('Не удалось загрузить карту предложений.', error);
     }
     if (state.map) {
       state.map.on('moveend', function () {
         if (!state.serviceReady || state.serviceViewportResizing) return;
         updateServiceUrl();
         return requestServiceOffers().catch(function (error) {
-          setMapError(error.message || 'Не удалось загрузить карту предложений.');
+          setMapError('Не удалось загрузить карту предложений.', error);
         });
       });
     }

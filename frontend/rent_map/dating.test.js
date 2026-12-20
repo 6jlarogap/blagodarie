@@ -42,6 +42,8 @@ function mount(request, startParam, onClose) {
     const mounted = [];
     let releases = 0;
     const window = {
+        clearMiniAppError() {},
+        showMiniAppError() {},
         datingGame: { mount(options) { mounted.push(options); return () => { releases += 1; }; } },
         Telegram: { WebApp: { openTelegramLink: link => shared.push(link) } }
     };

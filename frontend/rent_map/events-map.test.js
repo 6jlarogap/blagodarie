@@ -61,7 +61,7 @@ test('event reload preserves the fit button while pending and ignores a stale fa
   const latest = context.loadEvening();
   assert.equal(groupFit.hidden, false);
   context.state.fitEveningMap();
-  assert.deepEqual(fitted, []);
+  assert.deepEqual(fitted, [[[55, 37], [56, 38]]]);
   requests[0](new Error('stale'));
   await stale;
   assert.equal(groupFit.hidden, false);
@@ -76,7 +76,7 @@ test('event reload preserves the fit button while pending and ignores a stale fa
   context.fitEveningBounds([]);
   assert.equal(groupFit.hidden, false);
   context.state.fitEveningMap();
-  assert.deepEqual(fitted, [[[56, 38]]]);
+  assert.deepEqual(fitted, [[[55, 37], [56, 38]], [[56, 38]]]);
 
   context.withServiceOwnPoint = points => points;
   context.fitEveningBounds([]);

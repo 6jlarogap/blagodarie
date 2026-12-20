@@ -70,6 +70,8 @@
         let state, map, layers, resizeObserver, unsubscribe, fallback, clock, active = true;
         let queue = Promise.resolve();
         let mutationCount = 0;
+        let mutationUncertain = false;
+        let profileSaveUncertain = false;
         let requestVersion = 0;
         let countdownEnd = 0;
         let point;
@@ -96,9 +98,12 @@
         let lastStage;
         let selectedSlots;
         let acceptedInvite = false;
+        let inviteAcceptanceUncertain = false;
+        let actionErrorTarget;
         let invitationDetails;
         const previewInvite = invitationToken && api('invite/' + encodeURIComponent(invitationToken) + '/').then(details => {
             invitationDetails = details;
+            acceptedInvite = details?.accepted === true;
             if (details?.inviter?.pseudonym) entranceHint.textContent = 'Приглашает ' + details.inviter.pseudonym + '. ' + entranceHint.textContent;
             return true;
         }, () => {
@@ -180,41 +185,92 @@
             render(preserveLobby);
         }
 
+        function getActionErrorTarget() {
+            if (!actionErrorTarget) {
+                actionErrorTarget = document.createElement('div');
+                actionErrorTarget.className = 'dating-action-error';
+                (status.parentElement || wrapper).append(actionErrorTarget);
+            }
+            return actionErrorTarget;
+        }
+
         async function refresh() {
             if (!active || mutationCount) return;
             const version = ++requestVersion;
             try {
                 const next = await api('lobby/');
-                if (!active || version !== requestVersion) return;
+                if (!active || version !== requestVersion) return false;
+                if (!next || typeof next !== 'object') throw new Error('lobby response unavailable');
+                const errorTarget = status.nextElementSibling;
+                if (errorTarget?.classList.contains('dating-lobby-error')) {
+                    window.clearMiniAppError(errorTarget);
+                }
                 const roundEnded = trustArrows && state?.joined && state.round_closes_at !== next.round_closes_at &&
                     !next.joined && (!next.pair || next.pair.stage === 'closed');
                 applyState(next, roundEnded);
+                mutationUncertain = false;
+                profileSaveUncertain = false;
                 if (roundEnded && !lobby.open) lobby.showModal();
+                return true;
             } catch (error) {
-                if (active && version === requestVersion && !state) {
-                    status.textContent = error?.message || 'Не удалось открыть игру.';
-                    content.replaceChildren(button('Повторить', refresh));
+                if (active && version === requestVersion) {
+                    let errorTarget = status.nextElementSibling;
+                    if (!errorTarget?.classList.contains('dating-lobby-error')) {
+                        errorTarget = document.createElement('div');
+                        errorTarget.className = 'dating-lobby-error';
+                        status.after(errorTarget);
+                    }
+                    window.showMiniAppError(errorTarget, {
+                        title: 'Не удалось загрузить лобби',
+                        operation: 'Загрузка лобби',
+                        error,
+                        retry: state && !mutationUncertain ? undefined : refresh,
+                        background: Boolean(state) && !mutationUncertain
+                    });
                 }
+                return false;
             }
         }
 
         function action(actionName, data) {
+            if (mutationUncertain) return;
+            if (actionErrorTarget) window.clearMiniAppError(actionErrorTarget);
             mutationCount += 1;
             requestVersion += 1;
             queue = queue.then(async () => {
-                if (!active) return;
+                if (!active || mutationUncertain) return;
                 try {
+                    if (actionName === 'join' && invitationToken && inviteAcceptanceUncertain) {
+                        const inviteState = await api('invite/' + encodeURIComponent(invitationToken) + '/');
+                        if (!active) return;
+                        if (!inviteState || typeof inviteState.accepted !== 'boolean') throw new Error('invitation state unavailable');
+                        acceptedInvite = inviteState.accepted;
+                        inviteAcceptanceUncertain = false;
+                    }
                     if (actionName === 'join' && !acceptedInvite && await previewInvite) {
                         if (!active) return;
-                        await api('invite/' + encodeURIComponent(invitationToken) + '/', 'POST');
-                        acceptedInvite = true;
+                        inviteAcceptanceUncertain = true;
+                        try {
+                            await api('invite/' + encodeURIComponent(invitationToken) + '/', 'POST');
+                            acceptedInvite = true;
+                            inviteAcceptanceUncertain = false;
+                        } catch (error) {
+                            const statusCode = Number(error && (error.httpStatus || error.status));
+                            if (statusCode >= 400 && statusCode < 500) inviteAcceptanceUncertain = false;
+                            throw error;
+                        }
                     }
-                    if (!active) return;
+                    if (!active || mutationUncertain) return;
                     const next = await api('lobby/', 'POST', {action: actionName, ...data});
+                    if (!next || typeof next !== 'object') throw new Error('lobby response unavailable');
                     if (mutationCount === 1) applyState(next);
                     status.textContent = '';
                 } catch (error) {
-                    status.textContent = error?.message || 'Действие не выполнено. Попробуйте ещё раз.';
+                    const statusCode = Number(error && (error.httpStatus || error.status));
+                    mutationUncertain = !(statusCode >= 400 && statusCode < 500);
+                    window.showMiniAppError(getActionErrorTarget(), {
+                        title: 'Не удалось выполнить действие.', operation: 'Изменение в знакомствах', error
+                    });
                 }
             }).finally(() => {
                 mutationCount -= 1;
@@ -312,7 +368,12 @@
             }
 
             const feedback = element('p');
+            let profileWriteBlocked = profileSaveUncertain;
             feedback.setAttribute('role', 'status');
+            if (profileWriteBlocked) window.showMiniAppError(feedback, {
+                title: 'Не удалось подтвердить сохранение профиля.', operation: 'Проверка профиля',
+                error: new Error('profile state unavailable'), retry: refresh
+            });
             const editProfile = joining && wrapper.querySelector('.dating-game-edit-profile');
             if (editProfile) editProfile.hidden = true;
             const close = () => {
@@ -334,7 +395,7 @@
             form.append(feedback, save, cancel);
             form.addEventListener('submit', async event => {
                 event.preventDefault();
-                if (save.disabled || (joining && (mutationCount || !validPoint(point)))) return;
+                if (save.disabled || profileWriteBlocked || (joining && (mutationCount || !validPoint(point)))) return;
                 const data = {};
                 if (gender && (joining || gender.value !== knownGender)) data.gender = gender.value || null;
                 if (birthday.length) {
@@ -357,6 +418,7 @@
                     return;
                 }
                 if (!Object.keys(data).length) { close(); return; }
+                window.clearMiniAppError(feedback);
                 save.disabled = true;
                 cancel.disabled = true;
                 try {
@@ -366,7 +428,15 @@
                     close();
                     status.textContent = 'Профиль сохранён.';
                 } catch (error) {
-                    feedback.textContent = error?.message || 'Не удалось сохранить профиль. Попробуйте ещё раз.';
+                    const statusCode = Number(error && (error.httpStatus || error.status));
+                    const uncertain = !(statusCode >= 400 && statusCode < 500);
+                    profileWriteBlocked = uncertain;
+                    profileSaveUncertain = uncertain;
+                    if (uncertain) await refresh();
+                    window.showMiniAppError(feedback, {
+                        title: uncertain ? 'Не удалось подтвердить сохранение профиля.' : 'Не удалось сохранить профиль.',
+                        operation: 'Сохранение профиля знакомств', error, retry: profileSaveUncertain ? refresh : undefined
+                    });
                 } finally {
                     save.disabled = false;
                     cancel.disabled = false;
