@@ -2112,6 +2112,26 @@
       chat_id: state.groupChatId, chat_instance: state.groupChatInstance, scope: state.groupScope
     }, state.groupSourceParams);
   }
+  function clusterView(coords, padding) {
+    var map = state.map;
+    var zoom = map.getZoom();
+    if (coords.some(function (point) { return point[0] !== coords[0][0] || point[1] !== coords[0][1]; })) {
+      var bounds = window.L.latLngBounds(coords);
+      zoom = Math.max(zoom, map.getBoundsZoom(bounds, false, [2 * padding, 2 * padding]));
+    }
+    var first = map.project(coords[0], zoom);
+    var left = first.x, right = first.x, top = first.y, bottom = first.y;
+    coords.forEach(function (point) {
+      var pixel = map.project(point, zoom);
+      left = Math.min(left, pixel.x);
+      right = Math.max(right, pixel.x);
+      top = Math.min(top, pixel.y);
+      bottom = Math.max(bottom, pixel.y);
+    });
+    var center = map.unproject({ x: (left + right) / 2, y: (top + bottom) / 2 }, zoom);
+    return { center: [center.lat, center.lng], zoom: zoom };
+  }
+
   async function loadGroupPoints(fit) {
     if (!state.auth || !state.auth.auth_token || !state.auth.user_uuid || !state.serviceOwnPoint) return false;
     if (state.groupScope === 'source' && !state.groupChatId && !state.groupChatInstance) return false;
@@ -2257,12 +2277,11 @@
         if (!state.groupEveningVisible) marker.addTo(state.map);
         if (count > 1) {
           marker.on('click', function () {
-            var zoom = state.map.getZoom(), maxZoom = state.map.getMaxZoom();
-            state.map.setView(coords, Math.min(zoom + 2, maxZoom));
-            if (zoom === maxZoom) {
-              expandedGroupIndex = group.index;
-              renderGroupMarkers();
-            }
+            var view = clusterView(group.points.map(groupCoordinates), 72);
+            expandedGroup = { zoom: view.zoom, points: new Set(group.points) };
+            var sameZoom = view.zoom === state.map.getZoom();
+            state.map.setView(view.center, view.zoom, { animate: false });
+            if (sameZoom) renderGroupMarkers();
           });
         } else if (point.uuid) {
           var markingMeeting = false;
@@ -2287,12 +2306,14 @@
         state.markers[group.index] = marker;
       }
       var renderedGroups = new Map();
-      var expandedGroupIndex;
+      var expandedGroup;
       function renderGroupMarkers() {
-        if (expandedGroupIndex !== undefined && state.map.getZoom() < state.map.getMaxZoom()) expandedGroupIndex = undefined;
+        if (expandedGroup && state.map.getZoom() !== expandedGroup.zoom) expandedGroup = undefined;
         var groups = new Map();
         clusterGroupPoints().forEach(function (group) {
-          if (group.index !== expandedGroupIndex || group.points.length < 2) {
+          if (!expandedGroup || group.points.length < 2 || !group.points.some(function (point) {
+            return expandedGroup.points.has(point);
+          })) {
             groups.set(group.index, group);
             return;
           }
@@ -3473,6 +3494,7 @@
         var sharedPlace = sharedEvent && sharedEvent.public_id === selectedEvent ? sharedEvent : null;
         if (selectedEvent && sharedEveningEvent === selectedEvent) sharedEveningEvent = null;
         if (sharedPlace && !meetupData) meetupData = { events: [], assignment: null };
+        var pendingEveningCluster;
         function renderEvening() {
           if (!eveningActive || request !== eveningRequest) return;
           eveningBounds = null;
@@ -3565,6 +3587,31 @@
             }
             clusters.set(cellX + ',' + cellY, { pixel: pixel, events: [event] });
           });
+          var expandedCluster = pendingEveningCluster;
+          pendingEveningCluster = undefined;
+          var expandedMarker;
+          var expandedEvents = [];
+          function clusterCards(events) {
+            var cards = document.createElement('div');
+            cards.style.maxHeight = '60vh';
+            cards.style.overflowY = 'auto';
+            events.forEach(function (event) {
+              var section = document.createElement('details');
+              var label = document.createElement('summary');
+              label.textContent = event.place.title || event.place.address;
+              section.append(label, meetupCard(event.place, params, request, event.marker, false));
+              cards.appendChild(section);
+            });
+            return cards;
+          }
+          var clusterPopup;
+          function openClusterPopup(events, coords) {
+            if (!clusterPopup) {
+              clusterPopup = window.L.popup();
+              eveningMarkers.push(clusterPopup);
+            }
+            clusterPopup.setLatLng(coords).setContent(clusterCards(events)).openOn(state.map);
+          }
           clusters.forEach(function (cluster) {
             var events = cluster.events;
             var first = events[0];
@@ -3582,27 +3629,22 @@
               })
             }).addTo(state.map);
             eveningMarkers.push(marker);
-            var clusterBounds = window.L.latLngBounds(events.map(function (event) { return event.coords; }));
-            if (state.map.getBoundsZoom(clusterBounds) > state.map.getZoom() &&
-                state.map.getZoom() < state.map.getMaxZoom() &&
-                events.some(function (event) { return event.coords.join(',') !== first.coords.join(','); })) {
-              marker.on('click', function () { state.map.fitBounds(clusterBounds); });
-              return;
-            }
-            marker.bindPopup(function () {
-              var cards = document.createElement('div');
-              cards.style.maxHeight = '60vh';
-              cards.style.overflowY = 'auto';
+            if (expandedCluster) {
               events.forEach(function (event) {
-                var section = document.createElement('details');
-                var label = document.createElement('summary');
-                label.textContent = event.place.title || event.place.address;
-                section.append(label, meetupCard(event.place, params, request, event.marker, false));
-                cards.appendChild(section);
+                if (!expandedCluster.has(event.place)) return;
+                expandedMarker = expandedMarker || marker;
+                expandedEvents.push(event);
               });
-              return cards;
+            }
+            marker.on('click', function () {
+              var view = clusterView(events.map(function (event) { return event.coords; }), 48);
+              var sameZoom = view.zoom === state.map.getZoom();
+              if (!sameZoom) pendingEveningCluster = new Set(events.map(function (event) { return event.place; }));
+              state.map.setView(view.center, view.zoom, { animate: false });
+              if (sameZoom) openClusterPopup(events, first.coords);
             });
           });
+          if (expandedMarker) openClusterPopup(expandedEvents, expandedMarker.getLatLng());
           renderMeetupFilterCounts();
           if (selectedEvent && sharedMarker) {
             eveningFitDone = true;
