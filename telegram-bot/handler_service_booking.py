@@ -529,4 +529,7 @@ async def booking_proof(message, state):
 
 @router.message(F.chat.type.in_((ChatType.PRIVATE,)), StateFilter(None), F.content_type.in_(('photo', 'document')))
 async def unselected_proof(message):
+    if message.forward_origin is not None:
+        from aiogram.dispatcher.event.bases import SkipHandler
+        raise SkipHandler()
     await message.reply('Нажмите «Бронировать» в нужном офере или «Заменить скрин» в отправленной заявке.')

@@ -300,9 +300,27 @@ class BookingTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('Аванс: 120.50 ₽', sent['text'])
         self.assertEqual(self.cls.request.call_args.args[0]['uuid'], 'owner-uuid')
 
+    async def test_unselected_forwarded_media_passes_through(self):
+        class SkipHandler(Exception):
+            pass
+
+        message = FakeMessage()
+        message.forward_origin = types.SimpleNamespace(type='hidden_user')
+        with mock.patch.dict(sys.modules, {
+            'aiogram.dispatcher.event.bases': types.SimpleNamespace(SkipHandler=SkipHandler)
+        }):
+            with self.assertRaises(SkipHandler):
+                await self.module.unselected_proof(message)
+        self.assertEqual(message.replies, [])
+
+        message.forward_origin = None
+        await self.module.unselected_proof(message)
+        self.assertIn('Бронировать', message.replies[-1].text)
+
     async def test_selected_media_and_missing_context(self):
         state = FakeState(dict(booking_id=7, booking_actor=self.profile['uuid']))
         message = FakeMessage()
+        message.forward_origin = types.SimpleNamespace(type='hidden_user')
         message.photo = [types.SimpleNamespace(file_id='saved-file')]
         await self.module.booking_proof(message, state)
         self.assertEqual(self.cls.request.call_args.kwargs['booking_id'], 7)
