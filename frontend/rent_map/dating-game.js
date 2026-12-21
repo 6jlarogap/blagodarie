@@ -2,7 +2,6 @@
     'use strict';
 
     const genderLabels = {female: 'Женщина', male: 'Мужчина'};
-    const genderSigns = {female: '♀', male: '♂'};
     const pairSigns = {yin: '◐', yang: '◑'};
     const endMessages = {
         round_timeout: 'Время подтверждения вышло.',
@@ -37,7 +36,7 @@
     }
 
     function mount({body, status, api, getMapCenter, subscribe, invitationToken, invite, openProfilePointPicker, ownPointPopup, saveProfileDetails, sharedMap, hostOwnMarker, onVisibleParticipants, onCancelPoint, onBack,
-        filters = {category: 'all', minAge: '', maxAge: ''}}) {
+        getParticipantPhotos, filters = {category: 'all', minAge: '', maxAge: ''}}) {
         const mapNode = sharedMap ? sharedMap.getContainer() : element('div', '', 'dating-game-map');
         const content = element('section', '', 'dating-game-sheet');
         const trustArrows = sharedMap && document.getElementById('groupTrustArrows');
@@ -526,10 +525,12 @@
             if (!layers) return;
             const pair = state.pair;
             const participants = mode === 'lobby' ? filteredParticipants() : [];
+            const photosByUuid = participants.length ? getParticipantPhotos?.() : undefined;
+            const photos = participants.map(person => person.profile_uuid && photosByUuid?.get(person.profile_uuid));
             const pairPoints = pair ? [pair.my_position, pair.other_position].filter(validPoint) : [];
             const visiblePoints = mode === 'pair' ? pairPoints : participants;
             onVisibleParticipants?.(participants.map(person => person.profile_uuid).filter(Boolean), visiblePoints.filter(validPoint).map(coords), validPoint(point) ? point : null);
-            const snapshot = JSON.stringify([mode, point, participants, pair?.stage, pair?.my_position, pair?.other_position, pair?.overlap_place, pair?.place, pair?.places, pair?.lit_place_ids, pair?.matched_place_id]);
+            const snapshot = JSON.stringify([mode, point, participants, photos, pair?.stage, pair?.my_position, pair?.other_position, pair?.overlap_place, pair?.place, pair?.places, pair?.lit_place_ids, pair?.matched_place_id]);
             if (snapshot === lastMarkers) return;
             lastMarkers = snapshot;
             layers.clearLayers();
@@ -543,11 +544,21 @@
                 else ownMarker.on('click', openPointEditor);
             }
             if (mode === 'lobby') {
-                for (const person of participants) {
+                for (const [index, person] of participants.entries()) {
                     if (!validPoint(person)) continue;
                     const mark = genderLabels[person.gender] || 'Участник';
                     const label = [mark, person.age].filter(Boolean).join(', ');
-                    const icon = window.L.divIcon({className: 'dating-game-pin' + (person.liked ? ' dating-game-liked' : ''), html: element('span', genderSigns[person.gender] || '◇'), iconSize: [48, 48]});
+                    const initials = (person.pseudonym || '').trim().split(/\s+/).slice(0, 2)
+                        .map(name => Array.from(name)[0] || '').join('').toUpperCase() || '?';
+                    const avatar = element('span', initials, 'dating-game-avatar');
+                    if (photos[index]) {
+                        const image = element('img');
+                        image.alt = '';
+                        image.addEventListener('load', () => avatar.replaceChildren(image));
+                        image.addEventListener('error', () => { avatar.textContent = initials; });
+                        image.src = photos[index];
+                    }
+                    const icon = window.L.divIcon({className: 'dating-game-pin' + (person.liked ? ' dating-game-liked' : ''), html: avatar, iconSize: [48, 48]});
                     const personMarker = window.L.marker(coords(person), {icon, title: label, alt: label, bubblingMouseEvents: false}).addTo(layers);
                     personMarker.on('click', () => {
                         window.clearTimeout(personClickTimer);

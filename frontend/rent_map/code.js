@@ -2307,8 +2307,8 @@
       }
       var renderedGroups = new Map();
       var expandedGroup;
-      function renderGroupMarkers() {
-        if (expandedGroup && state.map.getZoom() !== expandedGroup.zoom) expandedGroup = undefined;
+      function renderGroupMarkers(resetExpansion) {
+        if (expandedGroup && (resetExpansion || state.map.getZoom() < expandedGroup.zoom)) expandedGroup = undefined;
         var groups = new Map();
         clusterGroupPoints().forEach(function (group) {
           if (!expandedGroup || group.points.length < 2 || !group.points.some(function (point) {
@@ -2623,6 +2623,9 @@
       ownPointPopup: groupOwnPointPopup,
       hostOwnMarker: true,
       saveProfileDetails: saveDatingProfileDetails,
+      getParticipantPhotos: function () {
+        return new Map((state.groupData?.nodes || []).map(function (node) { return [node.uuid, node.photo]; }));
+      },
       subscribe: subscribeDating,
       sharedMap: state.map,
       onCancelPoint: function () { (previousMapTab || el.groupPeople).click(); },
@@ -3494,9 +3497,21 @@
         var sharedPlace = sharedEvent && sharedEvent.public_id === selectedEvent ? sharedEvent : null;
         if (selectedEvent && sharedEveningEvent === selectedEvent) sharedEveningEvent = null;
         if (sharedPlace && !meetupData) meetupData = { events: [], assignment: null };
-        var pendingEveningCluster;
+        var expandedEveningCluster;
+        var clusterPopup;
+        var clusterSections = new Map();
         function renderEvening() {
           if (!eveningActive || request !== eveningRequest) return;
+          if (expandedEveningCluster && state.map.getZoom() < expandedEveningCluster.zoom) expandedEveningCluster = undefined;
+          if (expandedEveningCluster && clusterPopup) {
+            expandedEveningCluster.showPopup = clusterPopup.isOpen();
+            clusterSections.forEach(function (section, place) {
+              if (section.open) expandedEveningCluster.openCards.add(place);
+              else expandedEveningCluster.openCards.delete(place);
+            });
+          }
+          clusterPopup = null;
+          clusterSections.clear();
           eveningBounds = null;
           meetupResult.hidden = true;
           eveningMarkers.forEach(function (marker) { state.map.removeLayer(marker); });
@@ -3587,8 +3602,6 @@
             }
             clusters.set(cellX + ',' + cellY, { pixel: pixel, events: [event] });
           });
-          var expandedCluster = pendingEveningCluster;
-          pendingEveningCluster = undefined;
           var expandedMarker;
           var expandedEvents = [];
           function clusterCards(events) {
@@ -3599,17 +3612,16 @@
               var section = document.createElement('details');
               var label = document.createElement('summary');
               label.textContent = event.place.title || event.place.address;
+              section.open = expandedEveningCluster.openCards.has(event.place);
+              clusterSections.set(event.place, section);
               section.append(label, meetupCard(event.place, params, request, event.marker, false));
               cards.appendChild(section);
             });
             return cards;
           }
-          var clusterPopup;
           function openClusterPopup(events, coords) {
-            if (!clusterPopup) {
-              clusterPopup = window.L.popup();
-              eveningMarkers.push(clusterPopup);
-            }
+            clusterPopup = window.L.popup();
+            eveningMarkers.push(clusterPopup);
             clusterPopup.setLatLng(coords).setContent(clusterCards(events)).openOn(state.map);
           }
           clusters.forEach(function (cluster) {
@@ -3629,9 +3641,9 @@
               })
             }).addTo(state.map);
             eveningMarkers.push(marker);
-            if (expandedCluster) {
+            if (expandedEveningCluster) {
               events.forEach(function (event) {
-                if (!expandedCluster.has(event.place)) return;
+                if (!expandedEveningCluster.places.has(event.place)) return;
                 expandedMarker = expandedMarker || marker;
                 expandedEvents.push(event);
               });
@@ -3639,12 +3651,16 @@
             marker.on('click', function () {
               var view = clusterView(events.map(function (event) { return event.coords; }), 48);
               var sameZoom = view.zoom === state.map.getZoom();
-              if (!sameZoom) pendingEveningCluster = new Set(events.map(function (event) { return event.place; }));
+              expandedEveningCluster = {
+                zoom: view.zoom, places: new Set(events.map(function (event) { return event.place; })),
+                showPopup: true, openCards: new Set()
+              };
+              clusterPopup = null;
               state.map.setView(view.center, view.zoom, { animate: false });
-              if (sameZoom) openClusterPopup(events, first.coords);
+              if (sameZoom) renderEvening();
             });
           });
-          if (expandedMarker) openClusterPopup(expandedEvents, expandedMarker.getLatLng());
+          if (expandedMarker && expandedEveningCluster.showPopup) openClusterPopup(expandedEvents, expandedMarker.getLatLng());
           renderMeetupFilterCounts();
           if (selectedEvent && sharedMarker) {
             eveningFitDone = true;
@@ -3709,6 +3725,7 @@
       var fromPeople = el.groupPeople.getAttribute('aria-pressed') === 'true';
       leaveEvening();
       closeGroupMenu();
+      if (state.renderGroupMarkers) state.renderGroupMarkers(true);
       state.serviceMarkers.forEach(function (marker) { state.map.removeLayer(marker); });
       state.serviceMarkers = [];
       Object.keys(state.markers).forEach(function (key) { state.map.removeLayer(state.markers[key]); });

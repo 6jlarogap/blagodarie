@@ -503,6 +503,26 @@ dialog.dating-game-person-dialog:not([open]) {
     box-shadow: 0 0 0 4px #f4a8c1, 0 2px 6px #0f2d2466;
 }
 
+.dating-game-pin:has(.dating-game-avatar) {
+    box-sizing: border-box;
+}
+
+.dating-game-avatar {
+    display: grid;
+    place-items: center;
+    width: 42px;
+    height: 42px;
+    border-radius: 50%;
+    overflow: hidden;
+}
+
+.dating-game-avatar img {
+    display: block;
+    width: 42px;
+    height: 42px;
+    object-fit: cover;
+}
+
 .dating-game-person-dialog {
     position: fixed;
     margin: auto;
