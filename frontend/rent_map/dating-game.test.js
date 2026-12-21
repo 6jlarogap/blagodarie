@@ -81,6 +81,7 @@ function fixture(initialState, shared = false, extra = {}) {
         attributionControl: {setPrefix(prefix) { this.prefix = prefix; }},
         setView: (value, nextZoom) => { current = value; zoom = nextZoom ?? zoom; },
         getZoom: () => zoom,
+        fitBounds() {},
         getContainer: () => mapNode,
         off: (name) => { delete mapEvents[name]; },
         removeLayer: () => { layerRemoved = true; },
@@ -91,6 +92,7 @@ function fixture(initialState, shared = false, extra = {}) {
         remove() { removed = true; }
     };
     const window = {
+        AbortController,
         clearMiniAppError(target) { target.textContent = ''; },
         showMiniAppError(target, options) { target.textContent = options.title; },
         L: {map: () => { mapsCreated++; return map; },
@@ -603,4 +605,29 @@ test('a live pair restores its deadline and 30 m overlap and displays closure fe
     await game.push();
     assert.ok(find(game.body, node => node.textContent === 'Время подтверждения вышло.'));
     game.release();
+});
+test('pair place markers toggle privately and show the matched place', async () => {
+    const place = {id: 'venue:1', title: 'Кафе', lat: 55.1, lon: 37.1, kind: 'event', liked: true};
+    const pair = {id: 42, stage: 'place', my_symbol: 'yin', places: [place], lit_place_ids: [],
+        my_position: {latitude: 55, longitude: 37}, other_position: {latitude: 56, longitude: 38}};
+    const game = fixture({...round, pair});
+    await settle();
+    assert.equal(game.markers.length, 3);
+    const marker = () => game.markers.find(mark => mark.options.title?.includes(place.title));
+    game.mapEvents.click({latlng: {wrap: () => ({lat: 57, lng: 39})}});
+    assert.equal(marker().options.icon.html.textContent.startsWith('♥'), true);
+    assert.match(marker().options.icon.html.getAttribute('aria-label'), /Вам нравится/);
+    assert.equal(marker().options.icon.html.children[0].textContent, place.title);
+    assert.equal(marker().options.icon.html.getAttribute('aria-pressed'), 'false');
+    marker().options.icon.html.listeners.click({stopPropagation() {}});
+    await settle();
+    assert.deepEqual(game.actions(), [{action: 'toggle_place', pair_id: 42, place_id: place.id}]);
+    game.setState({...round, pair: {...pair, lit_place_ids: [place.id]}});
+    await game.push();
+    assert.equal(marker().options.icon.html.getAttribute('aria-pressed'), 'true');
+    game.setState({...round, pair: {...pair, stage: 'time', matched_place_id: place.id}});
+    await game.push();
+    assert.equal(game.markers.length, 3);
+    assert.equal(marker().options.icon.iconSize[0], 60);
+    assert.equal(marker().options.interactive, false);
 });
