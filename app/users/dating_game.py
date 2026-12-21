@@ -55,7 +55,8 @@ def start_place(pair, people, deadline):
     pair.update(
         stage='place', deadline_at=deadline.isoformat(), positions=positions, stopped={}, moved=[], moving=[],
         overlap_started_at=None, place=None, slots={}, confirmed=[], interests=[],
-        earliest_slot=None,
+        earliest_slot=None, places=None, lit_places={}, matched_place_id=None,
+        venue_origins=list(positions.values()), suppressed_places=[], reservation_order=None,
     )
 
 
@@ -67,6 +68,23 @@ def close(pair, reason):
     identity = {key: pair[key] for key in ('id', 'people')}
     pair.clear()
     pair.update(identity, stage='closed', deadline_at=None, close_reason=reason)
+
+
+def place_suppressed(pair, point, place_id=None):
+    return any(
+        (place_id is not None and place_id == place['id']) or distance(
+            point, {'latitude': place['lat'], 'longitude': place['lon']},
+        ) <= 30
+        for place in pair.get('suppressed_places', ())
+    )
+
+
+def reserve_place(state, pair, place):
+    state['reservation_order'] = state.get('reservation_order', 0) + 1
+    pair.update(
+        stage='time', place=place, overlap_started_at=None,
+        reservation_order=state['reservation_order'],
+    )
 
 
 def update_earliest(pair, now):
@@ -111,8 +129,12 @@ def advance(state, now, allowed, actor=None):
         elif stage == 'place' and pair['overlap_started_at']:
             if now >= datetime.fromisoformat(pair['overlap_started_at']) + OVERLAP:
                 first = min(pair['stopped'], key=pair['stopped'].get)
-                pair.update(stage='time', place=pair['positions'][first], overlap_started_at=None)
-                update_earliest(pair, now)
+                place = pair['positions'][first]
+                if place_suppressed(pair, place):
+                    pair.update(overlap_started_at=None, stopped={})
+                else:
+                    reserve_place(state, pair, place)
+                    update_earliest(pair, now)
         elif stage == 'time':
             update_earliest(pair, now)
         elif stage == 'confirmed':
@@ -182,7 +204,21 @@ def act(state, actor, data, now, allowed, profile_card):
         close(pair, 'participant_cancelled')
         if stage == 'followup':
             pair['cancelled_by'] = actor
-    elif action in ('movement_started', 'position') and stage in {'place', 'time'}:
+    elif action == 'toggle_place' and stage == 'place':
+        choice = next((place for place in pair.get('places') or () if place['id'] == data.get('place_id')), None)
+        if choice is None:
+            raise DatingActionError('Place unavailable.')
+        own = pair['lit_places'].setdefault(actor, [])
+        if choice['id'] in own:
+            own.remove(choice['id'])
+        else:
+            own.append(choice['id'])
+            other = next(member for member in pair['people'] if member != actor)
+            if choice['id'] in pair['lit_places'].get(other, ()):
+                pair['matched_place_id'] = choice['id']
+                reserve_place(state, pair, {'latitude': choice['lat'], 'longitude': choice['lon']})
+                update_earliest(pair, now)
+    elif action in ('movement_started', 'position') and stage in {'place', 'time'} and not pair.get('places'):
         position = point(data) if action == 'position' else None
         if action == 'position':
             if actor not in pair['moving']:
@@ -194,7 +230,7 @@ def act(state, actor, data, now, allowed, profile_card):
                 return
         elif actor not in pair['moving']:
             pair['moving'].append(actor)
-        pair.update(stage='place', place=None, confirmed=[], overlap_started_at=None)
+        pair.update(stage='place', place=None, confirmed=[], overlap_started_at=None, reservation_order=None)
         pair['stopped'].pop(actor, None)
         if position:
             pair['positions'][actor] = position
@@ -202,7 +238,9 @@ def act(state, actor, data, now, allowed, profile_card):
                 pair['moved'].append(actor)
             pair['stopped'][actor] = now.isoformat()
             if len(pair['stopped']) == 2 and distance(*pair['positions'].values()) <= 30:
-                pair['overlap_started_at'] = now.isoformat()
+                first = min(pair['stopped'], key=pair['stopped'].get)
+                if not place_suppressed(pair, pair['positions'][first]):
+                    pair['overlap_started_at'] = now.isoformat()
     elif action == 'select_slots' and stage == 'time':
         slots = data.get('slots')
         available = next_slots(now)
@@ -269,6 +307,9 @@ def view(state, actor, now, allowed):
                 common_slots=sorted(set(my_slots).intersection(pair['slots'].get(other, []), available)),
                 my_confirmed=actor in pair['confirmed'],
                 my_showed_interest=actor in pair['interests'],
+                places=pair.get('places') or [],
+                lit_place_ids=pair.get('lit_places', {}).get(actor, []),
+                matched_place_id=pair.get('matched_place_id'),
             )
     return {
         'round_closes_at': state['round_closes_at'], 'joined': bool(person.get('active')),

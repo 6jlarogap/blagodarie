@@ -202,7 +202,7 @@
 
         function placePairPoint(location) {
             const pair = state?.pair;
-            if (content.hidden || mutationCount || !pair || !['place', 'time'].includes(pair.stage) || !validPoint(location)) return false;
+            if (content.hidden || mutationCount || !pair || pair.places?.length || pair.matched_place_id || !['place', 'time'].includes(pair.stage) || !validPoint(location)) return false;
             if (location.latitude === pair.my_position?.latitude && location.longitude === pair.my_position?.longitude) return false;
             pairAction('position', location, pair.id);
             return true;
@@ -223,7 +223,8 @@
             const pair = state.pair;
             if (map && mode === 'pair' && framedPair !== pair.id && validPoint(pair.my_position) && validPoint(pair.other_position)) {
                 framedPair = pair.id;
-                map.fitBounds([coords(pair.my_position), coords(pair.other_position)], {
+                const places = (pair.places || []).map(({lat, lon}) => ({latitude: lat, longitude: lon})).filter(validPoint);
+                map.fitBounds([coords(pair.my_position), coords(pair.other_position), ...places.map(coords)], {
                     maxZoom: 16, paddingTopLeft: [32, 64], paddingBottomRight: [32, content.offsetHeight + 24], animate: false,
                 });
             }
@@ -528,7 +529,7 @@
             const pairPoints = pair ? [pair.my_position, pair.other_position].filter(validPoint) : [];
             const visiblePoints = mode === 'pair' ? pairPoints : participants;
             onVisibleParticipants?.(participants.map(person => person.profile_uuid).filter(Boolean), visiblePoints.filter(validPoint).map(coords), validPoint(point) ? point : null);
-            const snapshot = JSON.stringify([mode, point, participants, pair?.stage, pair?.my_position, pair?.other_position, pair?.overlap_place, pair?.place]);
+            const snapshot = JSON.stringify([mode, point, participants, pair?.stage, pair?.my_position, pair?.other_position, pair?.overlap_place, pair?.place, pair?.places, pair?.lit_place_ids, pair?.matched_place_id]);
             if (snapshot === lastMarkers) return;
             lastMarkers = snapshot;
             layers.clearLayers();
@@ -566,18 +567,58 @@
             }
             if (mode !== 'pair' || !pair) return;
             const otherSymbol = pairSigns[pair.other_symbol] || pairSigns[pair.my_symbol === 'yin' ? 'yang' : 'yin'];
-            if (pair.stage === 'place' && validPoint(pair.overlap_place)) {
+            if (pair.stage === 'place' && !pair.places?.length && validPoint(pair.overlap_place)) {
                 window.L.circle(coords(pair.overlap_place), {radius: 30, color: '#236649', fillOpacity: 0.12, interactive: false}).addTo(layers);
             }
             const pins = [
                 [pair.my_position, pairSigns[pair.my_symbol], 'Ваш знак', [34, 17]],
                 [pair.other_position, otherSymbol, 'Знак партнёра', [0, 17]],
-                [pair.place, '☯', 'Место встречи', [17, 34]],
+                [pair.matched_place_id ? null : pair.place, '☯', 'Место встречи', [17, 34]],
             ];
             for (const [location, sign, label, iconAnchor] of pins) {
                 if (!validPoint(location)) continue;
                 const icon = window.L.divIcon({className: 'dating-game-symbol', html: element('span', sign), iconSize: [34, 34], iconAnchor});
                 window.L.marker(coords(location), {icon, title: label, alt: label, interactive: false, keyboard: false}).addTo(layers);
+            }
+            const choosing = pair.stage === 'place' && !pair.matched_place_id;
+            const matchedPlace = pair.places?.find(place => place.id === pair.matched_place_id);
+            const selectedPlaces = matchedPlace ? [matchedPlace] : [];
+            if (pair.matched_place_id && !matchedPlace && validPoint(pair.place)) {
+                selectedPlaces.push({id: pair.matched_place_id, title: pair.place.title, lat: pair.place.latitude, lon: pair.place.longitude});
+            }
+            for (const place of choosing ? (pair.places || []) : selectedPlaces) {
+                const location = {latitude: place.lat, longitude: place.lon};
+                if (!validPoint(location)) continue;
+                const lit = pair.lit_place_ids?.includes(place.id);
+                const likedEvent = choosing && place.kind === 'event' && place.liked;
+                const label = choosing ? place.title + (likedEvent ? ' · Вам нравится' : '') : 'Место встречи' + (place.title ? ': ' + place.title : '');
+                const symbol = likedEvent ? '♥' : place.kind === 'event' ? '★' : '◇';
+                const mark = element(choosing ? 'button' : 'span', choosing ? symbol : '☯');
+                mark.setAttribute('aria-label', label);
+                if (choosing) {
+                    mark.type = 'button';
+                    mark.setAttribute('aria-pressed', String(Boolean(lit)));
+                    mark.setAttribute('style', 'position:relative;min-width:48px;min-height:48px;border:0;border-radius:inherit;background:transparent;color:inherit;font:inherit;cursor:pointer');
+                    const title = element('span', place.title);
+                    title.setAttribute('aria-hidden', 'true');
+                    title.setAttribute('style', 'position:absolute;top:100%;left:50%;transform:translateX(-50%);width:max-content;max-width:128px;padding:2px 6px;border-radius:4px;background:#214e3b;color:white;font:600 12px/1.2 sans-serif;overflow-wrap:anywhere;pointer-events:none');
+                    mark.append(title);
+                    mark.addEventListener('click', event => {
+                        event.stopPropagation();
+                        if (!mutationCount && !mutationUncertain && state.pair?.id === pair.id && state.pair.stage === 'place' && !state.pair.matched_place_id) {
+                            pairAction('toggle_place', {place_id: place.id}, pair.id);
+                        }
+                    });
+                }
+                const size = choosing ? 48 : 60;
+                const icon = window.L.divIcon({
+                    className: 'dating-game-pin' + (lit || !choosing ? ' dating-game-liked' : ''),
+                    html: mark, iconSize: [size, size],
+                });
+                window.L.marker(coords(location), {
+                    icon, title: label, alt: label, keyboard: false, interactive: choosing,
+                    bubblingMouseEvents: false, zIndexOffset: choosing ? 0 : 1000,
+                }).addTo(layers);
             }
         }
 
@@ -727,14 +768,24 @@
                 content.append(element('p', 'Подтвердите встречу до ' + timeLabel(pair.deadline_at)));
             }
             if (pair.stage === 'place') {
-                content.append(element('p', 'Коснитесь карты, чтобы поставить свой знак. Когда оба знака будут в пределах 30 м, подождите 5 секунд.'));
-                clockLabel = element('p');
-                clockLabel.setAttribute('role', 'status');
-                content.append(clockLabel);
-                updateClock();
+                if (pair.places?.length) {
+                    content.append(
+                        element('p', 'Зажгите места, где хотите встретиться. Пока ваш выбор не совпал, каждый видит только свои отметки.'),
+                        element('p', '◇ Место · ★ Событие · ♥ Вам нравится · розовый круг — зажжено'),
+                    );
+                } else {
+                    content.append(element('p', 'Коснитесь карты, чтобы поставить свой знак. Когда оба знака будут в пределах 30 м, подождите 5 секунд.'));
+                    clockLabel = element('p');
+                    clockLabel.setAttribute('role', 'status');
+                    content.append(clockLabel);
+                    updateClock();
+                }
             }
             if (pair.stage === 'time') {
-                content.append(element('p', '☯ Место выбрано. Коснитесь карты, чтобы предложить новое место.'));
+                const chosenPlace = pair.places?.find(place => place.id === pair.matched_place_id);
+                const title = chosenPlace?.title || pair.place?.title;
+                const placeText = pair.matched_place_id ? (title ? '☯ Место встречи: ' + title : '☯ Место выбрано.') : '☯ Место выбрано. Коснитесь карты, чтобы предложить новое место.';
+                content.append(element('p', placeText));
                 renderTime(pair);
             }
             if (pair.earliest_slot && ['confirmed', 'followup'].includes(pair.stage)) {
