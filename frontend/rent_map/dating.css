@@ -362,6 +362,22 @@ body.dating-standalone {
     z-index: 0;
 }
 
+.dating-game-round-label {
+    position: absolute;
+    inset-block-start: calc(var(--dating-game-controls-top) + 10px);
+    inset-inline: 52px;
+    width: fit-content;
+    max-width: calc(100% - 104px);
+    margin: 0 auto;
+    padding: 0.4rem 0.65rem;
+    z-index: 3;
+    background: var(--tg-theme-bg-color, #f8faf8);
+    color: var(--tg-theme-text-color, #183026);
+    border-radius: 0.75rem;
+    text-align: center;
+    pointer-events: none;
+}
+
 .dating-game-crosshair {
     grid-area: 1 / 1;
     place-self: center;
@@ -443,7 +459,7 @@ dialog.dating-game-person-dialog:not([open]) {
 }
 
 .dating-game-date-fields > label {
-    flex: 1 1 4.5rem;
+    flex: 1 1 7rem;
     min-width: 0;
 }
 

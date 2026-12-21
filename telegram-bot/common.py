@@ -2032,6 +2032,7 @@ class Misc(object):
             '. Нажмите кнопку Карта - откроется карта.\n'
             '. Установите свою точку на карте и смотрите где другие участники!\n'
             '. Нажмите «Куда пойти», отметьте понравившиеся места и нажмите «Пойти». Предлагайте свои встречи на карте.\n'
+            '. «Знакомства». Войдите в лобби, отметьте симпатии - и получите приглашение!\n'
             '. Доверия участников можно смотреть и ставить на Сфере доверия.\n'
             '. Посмотреть доверия любого пользователя телеграма - перешлите его сообщение @doverabot.'
         )
@@ -2212,11 +2213,13 @@ class Misc(object):
         current_button = markup.inline_keyboard[0][0]
         current_url = current_button.url
         pin_text = getattr(pinned, 'text', None)
-        if len(rows) == 1 and url == current_url and label == current_button.text and pin_text == text:
+        previous_card_text = text.replace('. «Знакомства». Войдите в лобби, отметьте симпатии - и получите приглашение!\n', '', 1)
+        if (len(rows) == 1 and url == current_url and label == current_button.text
+                and pin_text in (text, previous_card_text)):
             return True
         if label != 'Доверие':
             return False
-        legacy_text = text.replace('. Нажмите кнопку Карта - откроется карта.',
+        legacy_text = previous_card_text.replace('. Нажмите кнопку Карта - откроется карта.',
                                    '. Нажмите кнопку Доверие - откроется карта.', 1)
         if len(rows) == 1 and url == current_url and pin_text == legacy_text:
             return True

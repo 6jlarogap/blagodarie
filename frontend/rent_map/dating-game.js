@@ -68,12 +68,17 @@
             trustArrows.parentElement.insertBefore(lobbyButton, trustArrows);
         }
         const marker = element('div', '', 'dating-game-crosshair');
-        const entranceHint = element('p', 'Войдите в лобби и отметьте симпатии, чтобы получить приглашение.');
+        const inviterHint = element('span');
+        const entranceHint = element('p');
+        entranceHint.append(inviterHint, element('span', 'Войдите в лобби, отметьте симпатии - и получите приглашение!'));
         marker.setAttribute('aria-hidden', 'true');
         const wrapper = element('div', '', 'dating-game');
         if (sharedMap) wrapper.classList.add('dating-game-shared');
         else wrapper.append(mapNode);
-        wrapper.append(marker, content, lobby);
+        const lobbyRoundLabel = element('p', '', 'dating-game-round-label');
+        const lobbyDialogRoundLabel = element('p');
+        lobbyRoundLabel.hidden = true;
+        wrapper.append(marker, content, lobbyRoundLabel, lobby);
         body.replaceChildren(wrapper);
 
         let state, map, layers, resizeObserver, unsubscribe, fallback, clock, active = true;
@@ -111,7 +116,7 @@
         };
         let countdownEnd = 0;
         let point;
-        let dragPair;
+        let framedPair;
         let selectedPerson;
         let lobbyFilter = filters.category, minAge = filters.minAge, maxAge = filters.maxAge;
         const filtersHost = element('div', '', 'group-map-filters dating-map-filters');
@@ -140,7 +145,7 @@
         const previewInvite = invitationToken && request('invite/' + encodeURIComponent(invitationToken) + '/').then(details => {
             invitationDetails = details;
             acceptedInvite = details?.accepted === true;
-            if (details?.inviter?.pseudonym) entranceHint.textContent = 'Приглашает ' + details.inviter.pseudonym + '. ' + entranceHint.textContent;
+            if (details?.inviter?.pseudonym) inviterHint.textContent = 'Приглашает ' + details.inviter.pseudonym + '. ';
             return true;
         }, () => {
             if (active) status.textContent = 'Приглашение недоступно. Вы можете войти в игру.';
@@ -173,12 +178,11 @@
                 window.L.control.zoom({position: 'topright'}).addTo(map);
             }
             layers = window.L.layerGroup().addTo(map);
-            map.on('dragstart', startMovement);
+            map.on('click', onMapClick);
             mapNode.addEventListener('keydown', onMapKey, true);
-            map.on('moveend', onMoveEnd);
             if (window.ResizeObserver) {
                 resizeObserver = new window.ResizeObserver(() => {
-                    if (!dragPair) map.invalidateSize();
+                    map.invalidateSize();
                 });
                 resizeObserver.observe(mapNode);
             }
@@ -186,27 +190,22 @@
         }
 
         function onMapKey(event) {
-            if (event.target === mapNode && ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(event.key) && !event.altKey && !event.ctrlKey && !event.metaKey) startMovement();
+            if (event.target !== mapNode || event.key !== 'Enter' || event.repeat || event.altKey || event.ctrlKey || event.metaKey) return;
+            if (placePairPoint(centerPoint())) event.preventDefault();
         }
 
-        function onMoveEnd() {
-            if (dragPair && !map.dragging.moving()) finishMovement();
+        function onMapClick(event) {
+            if (event.originalEvent?.detail > 1) return;
+            const location = event.latlng.wrap();
+            placePairPoint({latitude: location.lat, longitude: location.lng});
         }
 
-        function startMovement() {
+        function placePairPoint(location) {
             const pair = state?.pair;
-            if (content.hidden || dragPair || !pair || !['place', 'time'].includes(pair.stage)) return;
-            dragPair = pair.id;
-            countdownEnd = 0;
-            updateClock();
-            pairAction('movement_started', {}, pair.id);
-        }
-
-        function finishMovement() {
-            if (!dragPair) return;
-            const pairId = dragPair;
-            dragPair = undefined;
-            pairAction('position', centerPoint(), pairId);
+            if (content.hidden || mutationCount || !pair || !['place', 'time'].includes(pair.stage) || !validPoint(location)) return false;
+            if (location.latitude === pair.my_position?.latitude && location.longitude === pair.my_position?.longitude) return false;
+            pairAction('position', location, pair.id);
+            return true;
         }
 
         function applyState(next, preserveLobby = false) {
@@ -221,6 +220,13 @@
                 map.setView(coords(initialPoint), 16, {animate: false});
             }
             render(preserveLobby);
+            const pair = state.pair;
+            if (map && mode === 'pair' && framedPair !== pair.id && validPoint(pair.my_position) && validPoint(pair.other_position)) {
+                framedPair = pair.id;
+                map.fitBounds([coords(pair.my_position), coords(pair.other_position)], {
+                    maxZoom: 16, paddingTopLeft: [32, 64], paddingBottomRight: [32, content.offsetHeight + 24], animate: false,
+                });
+            }
         }
 
         function getActionErrorTarget() {
@@ -308,6 +314,10 @@
                         }
                     }
                     if (!active || mutationUncertain) return;
+                    if (actionName === 'position') {
+                        await request('lobby/', 'POST', {action: 'movement_started', pair_id: data.pair_id});
+                        if (!active) return;
+                    }
                     const next = await request('lobby/', 'POST', {action: actionName, ...data});
                     if (!next || typeof next !== 'object') throw new Error('lobby response unavailable');
                     if (mutationCount === 1) applyState(next);
@@ -360,11 +370,18 @@
 
         function updateRoundLabel() {
             const closesAt = Date.parse(state.round_closes_at);
-            if (!Number.isFinite(closesAt)) { roundLabel.textContent = ''; return; }
+            const hasRound = Number.isFinite(closesAt);
+            lobbyRoundLabel.hidden = mode !== 'lobby' || !hasRound;
+            lobbyDialogRoundLabel.hidden = !hasRound;
             const seconds = Math.max(0, Math.ceil((closesAt - now()) / 1000));
             const remaining = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
-            const label = `Следующий раунд в ${timeLabel(state.round_closes_at)} · через ${remaining}`;
-            if (roundLabel.textContent !== label) roundLabel.textContent = label;
+            const labels = mode === 'lobby' ? [lobbyRoundLabel, lobbyDialogRoundLabel] : [roundLabel];
+            const label = !hasRound ? '' : mode === 'lobby'
+                ? `До конца раунда · ${remaining}`
+                : `Следующий раунд в ${timeLabel(state.round_closes_at)} · через ${remaining}`;
+            for (const node of labels) {
+                if (node && node.textContent !== label) node.textContent = label;
+            }
         }
 
         function openProfileForm(host, opener, joining) {
@@ -406,10 +423,19 @@
                     input.inputMode = 'numeric';
                     input.min = '1';
                     input.max = String(limit);
-                    input.required = joining;
+                    input.required = joining || label === 'Год';
                     input.value = value || '';
-                    dateFields.append(field(label, input));
+                    dateFields.append(field(input.required ? label : label + ' (необязательно)', input));
                     birthday.push(input);
+                }
+                if (!joining) {
+                    const [, monthInput, dayInput] = birthday;
+                    const updateDay = () => {
+                        dayInput.disabled = !Number(monthInput.value);
+                        if (dayInput.disabled) dayInput.value = '';
+                    };
+                    monthInput.addEventListener('input', updateDay);
+                    updateDay();
                 }
                 form.append(dateFields);
             }
@@ -442,18 +468,16 @@
                 if (gender && (joining || gender.value !== knownGender)) data.gender = gender.value || null;
                 if (birthday.length) {
                     const parts = birthday.map(part => Number(part.value ?? part));
-                    if ((!parts[0] && (parts[1] || parts[2])) || (!parts[1] && parts[2])) {
-                        feedback.textContent = 'Для месяца укажите год, а для дня — год и месяц.';
+                    if (joining && !parts.every(Boolean)) {
+                        feedback.textContent = 'Укажите день, месяц и год рождения.';
+                        return;
+                    }
+                    if (!parts[0] || (!parts[1] && parts[2])) {
+                        feedback.textContent = !parts[0] ? 'Укажите год рождения.' : 'Для дня укажите месяц.';
                         return;
                     }
                     const dob = parts.filter(Boolean).map((part, index) => String(part).padStart(index === 0 ? 4 : 2, '0')).join('-');
-                    if (joining || dob !== (profile.dob || '')) {
-                        if (!parts.every(Boolean)) {
-                            feedback.textContent = 'Укажите день, месяц и год рождения.';
-                            return;
-                        }
-                        data.dob = dob;
-                    }
+                    if (joining || dob !== (profile.dob || '')) data.dob = dob;
                 }
                 if (joining) {
                     lobbyAction('join', {...point, ...data});
@@ -501,13 +525,14 @@
             if (!layers) return;
             const pair = state.pair;
             const participants = mode === 'lobby' ? filteredParticipants() : [];
-            const visiblePoints = mode === 'pair' && pair ? [pair.place || pair.other_position] : participants;
+            const pairPoints = pair ? [pair.my_position, pair.other_position].filter(validPoint) : [];
+            const visiblePoints = mode === 'pair' ? pairPoints : participants;
             onVisibleParticipants?.(participants.map(person => person.profile_uuid).filter(Boolean), visiblePoints.filter(validPoint).map(coords), validPoint(point) ? point : null);
-            const snapshot = JSON.stringify([mode, point, participants, pair?.stage, pair?.other_position, pair?.overlap_place, pair?.place]);
+            const snapshot = JSON.stringify([mode, point, participants, pair?.stage, pair?.my_position, pair?.other_position, pair?.overlap_place, pair?.place]);
             if (snapshot === lastMarkers) return;
             lastMarkers = snapshot;
             layers.clearLayers();
-            if (!hostOwnMarker && validPoint(point)) {
+            if (mode !== 'pair' && !hostOwnMarker && validPoint(point)) {
                 const icon = window.L.divIcon({
                     className: 'dating-game-pin dating-game-own-point',
                     html: element('span', 'Вы'), iconSize: [48, 48],
@@ -544,11 +569,15 @@
             if (pair.stage === 'place' && validPoint(pair.overlap_place)) {
                 window.L.circle(coords(pair.overlap_place), {radius: 30, color: '#236649', fillOpacity: 0.12, interactive: false}).addTo(layers);
             }
-            const pins = pair.place ? [[pair.place, '☯']] : [[pair.other_position, otherSymbol]];
-            for (const [location, sign] of pins) {
+            const pins = [
+                [pair.my_position, pairSigns[pair.my_symbol], 'Ваш знак', [34, 17]],
+                [pair.other_position, otherSymbol, 'Знак партнёра', [0, 17]],
+                [pair.place, '☯', 'Место встречи', [17, 34]],
+            ];
+            for (const [location, sign, label, iconAnchor] of pins) {
                 if (!validPoint(location)) continue;
-                const icon = window.L.divIcon({className: 'dating-game-symbol', html: element('span', sign), iconSize: [34, 34]});
-                window.L.marker(coords(location), {icon, interactive: false}).addTo(layers);
+                const icon = window.L.divIcon({className: 'dating-game-symbol', html: element('span', sign), iconSize: [34, 34], iconAnchor});
+                window.L.marker(coords(location), {icon, title: label, alt: label, interactive: false, keyboard: false}).addTo(layers);
             }
         }
 
@@ -635,7 +664,7 @@
 
         function renderLobby() {
             const participants = state.participants || [];
-            const children = [element('h3', 'Лобби'), element('p', 'До ' + timeLabel(state.round_closes_at)),
+            const children = [element('h3', 'Лобби'), lobbyDialogRoundLabel,
                 element('p', participants.length ? 'Откройте карточку участника на карте.' : 'Пока нет других участников.'),
                 button('Выйти из лобби', () => lobbyAction('leave'))];
             if (lobbyInvite) {
@@ -698,14 +727,14 @@
                 content.append(element('p', 'Подтвердите встречу до ' + timeLabel(pair.deadline_at)));
             }
             if (pair.stage === 'place') {
-                content.append(element('p', 'Сдвиньте карту вручную. Совместите знаки в пределах 30 м и остановитесь на 5 секунд.'));
+                content.append(element('p', 'Коснитесь карты, чтобы поставить свой знак. Когда оба знака будут в пределах 30 м, подождите 5 секунд.'));
                 clockLabel = element('p');
                 clockLabel.setAttribute('role', 'status');
                 content.append(clockLabel);
                 updateClock();
             }
             if (pair.stage === 'time') {
-                content.append(element('p', '☯ Место выбрано. Сдвиньте карту вручную, чтобы предложить новое место.'));
+                content.append(element('p', '☯ Место выбрано. Коснитесь карты, чтобы предложить новое место.'));
                 renderTime(pair);
             }
             if (pair.earliest_slot && ['confirmed', 'followup'].includes(pair.stage)) {
@@ -743,7 +772,7 @@
         }
 
         function updateClock() {
-            if (mode === 'profile' && roundLabel) updateRoundLabel();
+            if (mode && mode !== 'pair') updateRoundLabel();
             if (!clockLabel) return;
             const seconds = countdownEnd ? Math.max(0, Math.ceil((countdownEnd - now()) / 1000)) : 0;
             const label = seconds ? `Осталось ${seconds} с` : '';
@@ -754,6 +783,7 @@
             const pair = state.pair;
             const previousMode = mode;
             mode = pair && pair.stage !== 'closed' ? 'pair' : state.joined ? 'lobby' : 'profile';
+            lobbyRoundLabel.hidden = mode !== 'lobby';
             const showLobbyControl = trustArrows && mode === 'lobby';
             if (trustArrows) trustArrows.hidden = mode !== 'lobby';
             if (pair?.stage !== lastStage) {
@@ -767,13 +797,13 @@
                 selectedSlots = undefined;
                 point = state.game_point;
             }
-            marker.textContent = content.hidden ? '📍' : mode === 'pair' && ['place', 'time'].includes(pair.stage) ? pairSigns[pair.my_symbol] : '';
-            countdownEnd = !dragPair && pair?.overlap_started_at && pair.stage === 'place'
+            marker.textContent = content.hidden ? '📍' : '';
+            countdownEnd = pair?.overlap_started_at && pair.stage === 'place'
                 ? new Date(pair.overlap_started_at).getTime() + overlapDuration : 0;
             drawMarkers();
             const renderKey = JSON.stringify([mode, mode === 'profile' ? pair : state, selectedPerson]);
             if (renderKey === lastRender) {
-                if (mode === 'profile') updateRoundLabel();
+                if (mode !== 'pair') updateRoundLabel();
                 return;
             }
             lastRender = renderKey;
@@ -820,7 +850,10 @@
             if (mode === 'profile') {
                 renderProfile(result);
                 updateRoundLabel();
-            } else if (mode === 'lobby') renderLobby();
+            } else if (mode === 'lobby') {
+                renderLobby();
+                updateRoundLabel();
+            }
             else renderPair();
         }
 
@@ -830,7 +863,7 @@
         refresh();
         window.addEventListener?.('online', refresh);
         document.addEventListener?.('visibilitychange', refreshOnVisible);
-        unsubscribe = subscribe?.(refresh);
+        unsubscribe = subscribe?.(() => pendingRefresh ? pendingRefresh.promise.then(refresh) : refresh());
         fallback = window.setInterval(refresh, 5000);
         clock = window.setInterval(() => {
             updateClock();
@@ -858,8 +891,7 @@
             window.clearTimeout(personClickTimer);
             const camera = map && {center: map.getCenter(), zoom: map.getZoom?.()};
             if (sharedMap && map) {
-                map.off('dragstart', startMovement);
-                map.off('moveend', onMoveEnd);
+                map.off('click', onMapClick);
                 mapNode.removeEventListener('keydown', onMapKey, true);
                 map.removeLayer(layers);
             } else map?.remove();
