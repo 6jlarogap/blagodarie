@@ -1,0 +1,199 @@
+#!/usr/bin/python3 -I
+"""Count recent HTTP requests without exposing request data."""
+
+import collections
+import os
+import re
+import stat
+import sys
+
+
+# Default nginx combined format. Capture the path separately from its query.
+REQUEST = re.compile(
+    rb'^[^ ]+ [^ ]+ [^ ]+ \[(\d{2}/(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)'
+    rb'/\d{4}:\d{2}:\d{2}):\d{2} ([+-]\d{4})\] '
+    rb'"[!#$%&\x27*+.\x5e_`|~0-9A-Za-z-]+ (/[^?\x00-\x20"\x7f]*)'
+    rb'(?:\?[^\x00-\x20"\x7f]*)? HTTP/\d+(?:\.\d+)?" ([1-5][0-9]{2}) '
+)
+LIMIT = 4 * 1024 * 1024
+
+LITERAL_ROUTES = frozenset(b"""
+/
+/index.html
+/robots.txt
+/graph
+/offer
+/auth/telegram
+/api/addoperation
+/api/getuseroperations
+/api/cancel_thank
+/api/thank_bank
+/api/get_donate_to
+/api/addtextoperation
+/api/gettextinfo
+/api/gettextoperations
+/api/getuserkeys
+/api/addkey
+/api/updatekey
+/api/deletekey
+/api/getstats
+/api/getstats/did_meet
+/api/getstats/users
+/api/getstats/symptoms
+/api/getstats/symptoms/names
+/api/getstats/symptoms/hist/data
+/api/getstats/symptoms/moon/data
+/api/getstats/user_connections
+/api/getstats/user_connections_graph
+/api/profile_graph
+/api/profile_genesis
+/api/profile_genesis/all
+/api/profile_trust
+/api/addusersymptom
+/api/add_user_symptom
+/api/addincognitosymptom
+/api/getsymptoms
+/api/getincognitomessages
+/api/addorupdatewish
+/api/getwishinfo
+/api/getuserwishes
+/api/deletewish
+/api/getthanksusersforanytext
+/api/addorupdateability
+/api/getuserabilities
+/api/deleteability
+/api/invite/usetoken
+/api/tg_message
+/api/tg_message/list
+/admin/merge_symptoms
+/api/auth/telegram
+/api/auth/signup/incognito
+/api/group/evening
+/api/group/evening/meetups
+/api/group/evening/dating/lobby
+/api/group/evening/dating/settings
+/api/group/evening/dating/invite
+/api/group/evening/dating/invite/bot
+/api/group/evening/dating/events
+/api/group/map
+/api/group/map/live
+/api/service/map
+/api/service/participants
+/api/service/participant-point
+/api/service/send
+/api/service/booking
+/api/getprofileinfo
+/api/download-apk-details
+/api/getlatestversion
+/api/download-rating-apk-details
+/api/getratinglatestversion
+/api/update-frontend-site
+/api/invite/gettoken
+/api/profile
+/api/check/date
+/api/user/relations
+/api/user/points
+/api/bot/stat
+/api/bot/group
+/api/bot/groupmember
+/api/bot/poll
+/api/bot/poll/answer
+/api/bot/poll/results
+/api/offer
+/api/offer/answer
+/api/offer/results
+/api/offer/list
+/api/offer/voted/tg_user
+/api/offer/voted/tg_users
+/api/offer/ref
+/api/rental/offer
+/api/rental/search
+/api/rental/contact
+/api/rental/message
+/api/rental/reservation
+/api/rental/reservation/payment_proof
+/api/vpn/profile
+/api/vpn/my_usage
+/api/vpn/dashboard
+/api/vpn/connect_friend
+/api/vpn/stats/import
+/api/token/url
+/api/token/authdata
+/api/token/invite
+/api/meet_id
+/api/meetgamers
+/api/get_bot_data
+/api/show_tgmsg_pack
+/api/video-vote/telegram-chat
+/api/video-vote/events
+/api/wote/vote
+/api/wote/vote/sums
+/api/wote/vote/graph
+/api/wote/vote/my
+""".split())
+
+ROUTE_TEMPLATES = tuple((re.compile(pattern), label) for pattern, label in (
+    (rb"/api/oauth/callback/[^/]+", "/api/oauth/callback/:provider"),
+    (rb"/api/rental/media/[^/]+/thumbnail", "/api/rental/media/:id/thumbnail"),
+    (rb"/api/vpn/subscription/[^/]+", "/api/vpn/subscription/:token"),
+    (rb"/t/[^/]+", "/t/:id"),
+    (rb"/test/goto/[^/]+/link", "/test/goto/:token/link"),
+    (rb"/api/group/evening/dating/invite/[^/]+", "/api/group/evening/dating/invite/:slug"),
+    (rb"/api/group/evening/dating/events/[^/]+", "/api/group/evening/dating/events/:id"),
+    (rb"/api/video-vote/events/[^/]+", "/api/video-vote/events/:id"),
+    (rb"/api/video-vote/events/[^/]+/votes/[^/]+", "/api/video-vote/events/:id/votes/:second"),
+    *((rb"/api/video-vote/events/[^/]+/" + action.encode(), "/api/video-vote/events/:id/" + action)
+      for action in ("snapshot", "start", "close", "votes", "transcript")),
+))
+PATH_PREFIXES = (b"/static", b"/media", b"/assets", b"/common", b"/thumb", b"/admin", b"/__debug__")
+
+
+def route_label(path):
+    if path != b"/" and path.endswith(b"/"):
+        path = path[:-1]
+    if path in LITERAL_ROUTES:
+        return path.decode("ascii")
+    for prefix in PATH_PREFIXES:
+        if path == prefix or path.startswith(prefix + b"/"):
+            return prefix.decode("ascii") + "/:path"
+    for pattern, label in ROUTE_TEMPLATES:
+        if pattern.fullmatch(path):
+            return label
+    return "/:path"
+
+
+def summarize(lines):
+    counts = collections.Counter()
+    latest = {}
+    for line in lines:
+        match = REQUEST.match(line)
+        if match:
+            minute, zone, route, status = match.groups()
+            key = (route_label(route), int(status))
+            counts[key] += 1
+            latest[key] = (minute + b" " + zone).decode()
+    return counts, latest
+
+
+def main():
+    if len(sys.argv) != 1:
+        sys.exit("No arguments accepted.")
+    fd = os.open("/var/log/nginx/access.log", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            sys.exit("Expected a regular nginx access log.")
+        start = max(0, info.st_size - LIMIT)
+        stream.seek(start)
+        lines = stream.read(info.st_size - start).splitlines()
+        counts, latest = summarize(lines[1:] if start else lines)
+    print("Current nginx access.log, last 4 MiB, combined format")
+    print("route status count last_seen_minute")
+    for key, count in sorted(counts.items()):
+        print(*key, count, latest[key])
+    if not counts:
+        print("No matching HTTP requests in sample.")
+
+
+if __name__ == "__main__":
+    main()
