@@ -700,10 +700,10 @@ class Profile(PhotoModel, GeoPointAddressModel):
         do_save = False
         if not self.photo and profile_from.photo:
             self.photo = profile_from.photo
+            self.photo_original_filename = profile_from.photo_original_filename
             profile_from.photo = ''
             do_save = True
         for f in (
-            'photo_original_filename',
             'did_bot_start',
             'address', 'dob', 'dod', 'gender', 'comment', 'is_dead',
            ):
@@ -750,6 +750,17 @@ class Profile(PhotoModel, GeoPointAddressModel):
         self.recount_sum_thanks_count()
         self.recount_invite_meet_count()
         self.recount_trust_fame()
+
+    def has_telegram_photo(self):
+        return bool(self.photo and self.photo_original_filename.startswith('telegram/'))
+
+    @classmethod
+    def delete_unreferenced_photo_on_commit(cls, photo):
+        def delete():
+            if not cls.objects.filter(photo=photo).exists():
+                cls(photo=photo).delete_from_media()
+
+        transaction.on_commit(delete, robust=True)
 
     def recount_invite_meet_count(self, do_save=True):
         CurrentState = get_model('contact', 'CurrentState')

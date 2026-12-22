@@ -542,6 +542,7 @@ class ApiAuthTelegram(CreateUserMixin, TelegramApiMixin, FrontendMixin, ApiToken
             self.mini_app_launch = (received_hash, result['id'])
         if int(time.time()) - auth_date > settings.TELEGRAM_AUTH_DATA_OUTDATED:
             raise ServiceException('Неверный запрос, данные авторизации устарели')
+        self.telegram_photo_authoritative = True
         return result
 
     def mini_app_resume_key(self, token):
@@ -719,15 +720,12 @@ class ApiAuthTelegram(CreateUserMixin, TelegramApiMixin, FrontendMixin, ApiToken
         ).hexdigest()
         if not hmac.compare_digest(calculated_hash, rd['hash']):
             raise ServiceException('Неверный запрос, данные не прошли проверку на hash')
+        self.telegram_photo_authoritative = True
         return rd
 
     def process_input(self, rd):
         photo_url = rd.get('photo_url', '')
         keep_user_data = rd.get('keep_user_data')
-        previous = Oauth.objects.filter(
-            provider=Oauth.PROVIDER_TELEGRAM,
-            uid=rd['id'],
-        ).values('photo', 'user__is_active').first()
         oauth, user, profile, identity_created = self.reconcile_telegram_identity(
             uid=rd['id'],
             username=rd.get('username', ''),
@@ -759,14 +757,32 @@ class ApiAuthTelegram(CreateUserMixin, TelegramApiMixin, FrontendMixin, ApiToken
         token, created_token = Token.objects.get_or_create(user=user)
 
         self.record_launch_membership(oauth)
-        if photo_url:
-            photo_changed = not previous or previous['photo'] != photo_url
-            if not profile.photo or (not keep_user_data and photo_changed):
-                try:
-                    profile.put_photo_from_url(photo_url)
-                except ServiceException:
-                    # A Telegram avatar can fail image validation after download.
-                    pass
+        remove_missing_photo = (
+            not photo_url and not keep_user_data
+            and getattr(self, 'telegram_photo_authoritative', False)
+        )
+        if photo_url or remove_missing_photo:
+            profile = Profile.objects.select_for_update().get(pk=profile.pk)
+            previous_photo = profile.photo.name if profile.has_telegram_photo() else None
+            if photo_url:
+                # Django strips path components from user-uploaded filenames.
+                filename = f'telegram/{hashlib.sha256(photo_url.encode()).hexdigest()}.jpg'
+                refresh = (
+                    previous_photo and not keep_user_data
+                    and profile.photo_original_filename != filename
+                )
+                if not profile.photo or refresh:
+                    try:
+                        profile.put_photo_from_url(photo_url, filename=filename)
+                    except ServiceException:
+                        # A Telegram avatar can fail image validation after download.
+                        pass
+            elif previous_photo:
+                profile.photo = None
+                profile.photo_original_filename = ''
+                profile.save(update_fields=('photo', 'photo_original_filename'))
+            if previous_photo and profile.photo.name != previous_photo:
+                Profile.delete_unreferenced_photo_on_commit(previous_photo)
         result = dict(
             user_id=user.pk,
             user_uuid=str(user.profile.uuid),
@@ -1498,15 +1514,20 @@ class ApiProfile(CreateUserMixin, UuidMixin, GenderMixin, FrontendMixin, Telegra
             status_code = 400
         return Response(data=data, status=status_code)
 
-    def save_photo(self, request, profile):
+    def save_photo(self, request, profile, filename=None):
         if request.data.get('photo'):
             photo_content = request.data.get('photo_content', 'base64')
             photo = PhotoModel.get_photo(
                 request=request,
                 photo_content=photo_content,
             )
-            profile.delete_from_media()
-            profile.photo.save(getattr(request.data['photo'], 'name', PhotoModel.DEFAULT_FNAME), photo)
+            previous_photo = profile.photo.name if profile.has_telegram_photo() else None
+            if not previous_photo:
+                profile.delete_from_media()
+            filename = filename or getattr(request.data['photo'], 'name', PhotoModel.DEFAULT_FNAME)
+            profile.photo.save(filename, photo)
+            if previous_photo:
+                Profile.delete_unreferenced_photo_on_commit(previous_photo)
 
     def post_tg_data(self, request):
         """
@@ -1530,10 +1551,10 @@ class ApiProfile(CreateUserMixin, UuidMixin, GenderMixin, FrontendMixin, Telegra
             user.first_name = Profile.make_first_name(last_name, first_name)
             user.is_active = True
             user.save()
-            self.save_photo(request, profile)
+            self.save_photo(request, profile, filename='telegram/photo.jpg')
             data.update(created=True)
         elif identity_created:
-            self.save_photo(request, profile)
+            self.save_photo(request, profile, filename='telegram/photo.jpg')
             data.update(created=True)
 
         if profile.is_person and request.data.get('did_bot_start') and not profile.did_bot_start:
@@ -1835,11 +1856,24 @@ class ApiProfile(CreateUserMixin, UuidMixin, GenderMixin, FrontendMixin, Telegra
                 profile.put_geodata(latitude, longitude, save=False)
             if 'is_notified' in request.data and user == request.user:
                 profile.is_notified = bool(request.data.get('is_notified'))
+            # Match Telegram login's lock order and preserve concurrent photo changes on full saves.
+            User.objects.select_for_update().get(pk=user.pk)
+            profile.photo, profile.photo_original_filename = (
+                Profile.objects.select_for_update().values_list(
+                    'photo', 'photo_original_filename',
+                ).get(pk=profile.pk)
+            )
             if 'photo' in request.data:
-                if request.data.get('photo'):
+                if got_tg_token and request.data.get('telegram_initial_photo') == '1':
+                    if not profile.photo:
+                        self.save_photo(request, profile, filename='telegram/photo.jpg')
+                elif request.data.get('photo'):
                     self.save_photo(request, profile)
                 else:
-                    profile.delete_from_media()
+                    if profile.has_telegram_photo():
+                        Profile.delete_unreferenced_photo_on_commit(profile.photo.name)
+                    else:
+                        profile.delete_from_media()
                     profile.photo = None
                     profile.photo_original_filename = ''
             if 'bank' in request.data:

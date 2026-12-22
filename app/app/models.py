@@ -555,18 +555,19 @@ class FilesMixin(object):
 
     def delete_from_media(self):
         file_ = self.file_field()
-        if file_ and file_.path and os.path.exists(file_.path):
-            try:
-                dir_ = os.path.dirname(file_.path)
-                os.remove(file_.path)
-                os.removedirs(dir_)
-            except OSError:
-                pass
+        if file_:
             thmb = os.path.join(settings.THUMBNAILS_STORAGE_ROOT, file_.name)
             if os.path.exists(thmb):
                 try:
                     dir_ = os.path.dirname(thmb)
                     shutil.rmtree(thmb)
+                    os.removedirs(dir_)
+                except OSError:
+                    pass
+            if file_.path and os.path.exists(file_.path):
+                try:
+                    dir_ = os.path.dirname(file_.path)
+                    os.remove(file_.path)
                     os.removedirs(dir_)
                 except OSError:
                     pass
@@ -684,6 +685,7 @@ class PhotoModel(FilesMixin, models.Model):
         max_photo_size=None,
         quality=None,
         quality_min_size=None,
+        filename=DEFAULT_FNAME,
     ):
         """
         Положить фото в поле photo, считываемое из photo_url
@@ -702,7 +704,7 @@ class PhotoModel(FilesMixin, models.Model):
                         quality_min_size=quality_min_size,
                     )
                     if content:
-                        self.photo.save(PhotoModel.DEFAULT_FNAME, content)
+                        self.photo.save(filename, content)
                         result = True
             except (urllib.error.URLError, TimeoutError, OSError):
                 pass

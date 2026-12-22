@@ -756,6 +756,7 @@ class Misc(object):
         if photo and response and response.get('uuid'):
             status_photo, response_photo = await cls.put_user_properties(
                 photo=photo,
+                telegram_initial_photo='1',
                 uuid=response['uuid'],
             )
         return status_photo, response_photo
