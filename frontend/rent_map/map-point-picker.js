@@ -4,7 +4,8 @@
     var form = document.createElement('form');
     form.className = 'map-address-search';
     form.hidden = true;
-    form.innerHTML = '<button type="button" class="map-address-toggle" aria-expanded="false">Поиск адреса</button><div class="map-address-body" hidden><label for="mapAddressQuery">Адрес или место</label><div class="map-address-entry"><input id="mapAddressQuery" type="search" autocomplete="off" placeholder="Адрес или место"><button type="submit">Найти</button></div><p role="status"></p><div id="mapAddressResults" class="map-address-results"></div><small>Поиск: Nominatim · данные <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">© OpenStreetMap contributors</a></small></div>';
+    var idPrefix = config.idPrefix || 'mapAddress';
+    form.innerHTML = '<button type="button" class="map-address-toggle" aria-expanded="false">Поиск адреса</button><div class="map-address-body" hidden><label for="' + idPrefix + 'Query">Адрес или место</label><div class="map-address-entry"><input id="' + idPrefix + 'Query" type="search" autocomplete="off" placeholder="Адрес или место"><button type="submit">Найти</button></div><p role="status"></p><div id="' + idPrefix + 'Results" class="map-address-results"></div><small>Поиск: Nominatim · данные <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">© OpenStreetMap contributors</a></small></div>';
     config.panel.appendChild(form);
     var input = form.querySelector('input');
     var toggle = form.querySelector('.map-address-toggle');

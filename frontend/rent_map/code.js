@@ -566,6 +566,7 @@
     });
     state.markers = {};
     state.renderGroupMarkers = null;
+    state.groupSearchPoints = null;
     state.renderGroupTrustLinks = null;
     if (!state.map) el.map.innerHTML = '';
   }
@@ -1719,6 +1720,12 @@
     });
   }
 
+  function matchesGroupSearch(query, fields) {
+    return !query || fields.some(function (field) {
+      return typeof field === 'string' && field.toLocaleLowerCase().includes(query);
+    });
+  }
+
   function participantSearchFields(node) {
     return ['first_name', 'name', 'aliases', 'username'].reduce(function (fields, key) {
       var value = node && node[key];
@@ -2210,12 +2217,17 @@
         return coords;
       }
       var viewerUuid = state.auth && state.auth.user_uuid;
+      function matchesPerson(point) {
+        return (!viewerUuid || point.uuid !== viewerUuid) &&
+          matchesGroupSearch(state.groupQuery, participantSearchFields(point).concat(point.title));
+      }
+      state.groupSearchPoints = function () { return points.filter(matchesPerson).map(groupCoordinates); };
       var bounds = points.map(groupCoordinates);
       function clusterGroupPoints() {
         var groups = [], anchors = new Map(), assigned = new Map();
         var size = 48;
         points.forEach(function (point, index) {
-          if (viewerUuid && point.uuid === viewerUuid) return;
+          if (!matchesPerson(point)) return;
           var coords = groupCoordinates(point);
           if (!coords) return;
           var key = coords.join(',');
@@ -2278,10 +2290,9 @@
         if (count > 1) {
           marker.on('click', function () {
             var view = clusterView(group.points.map(groupCoordinates), 72);
-            expandedGroup = { zoom: view.zoom, points: new Set(group.points) };
-            var sameZoom = view.zoom === state.map.getZoom();
+            expandedGroup = { zoom: view.zoom, points: new Set(group.points), pages: new Map() };
             state.map.setView(view.center, view.zoom, { animate: false });
-            if (sameZoom) renderGroupMarkers();
+            renderGroupMarkers();
           });
         } else if (point.uuid) {
           var markingMeeting = false;
@@ -2307,6 +2318,40 @@
       }
       var renderedGroups = new Map();
       var expandedGroup;
+      function renderGroupPager(group, page, pages) {
+        var control = document.createElement('div');
+        control.className = 'group-fan-pager';
+        window.L.DomEvent.disableClickPropagation(control);
+        window.L.DomEvent.on(control, 'keydown', window.L.DomEvent.stopPropagation);
+        [-1, 0, 1].forEach(function (step) {
+          var child = document.createElement(step ? 'button' : 'span');
+          if (step) {
+            child.type = 'button';
+            child.className = 'button secondary';
+            child.textContent = step < 0 ? '‹' : '›';
+            child.setAttribute('aria-label', step < 0 ? 'Предыдущие участники' : 'Следующие участники');
+            child.setAttribute('aria-disabled', String(page + step < 0 || page + step >= pages));
+            child.onclick = function () {
+              if (page + step < 0 || page + step >= pages) return;
+              expandedGroup.pages.set(group.index, page + step);
+              renderGroupMarkers();
+              var pager = state.markers['pager-' + group.index].getElement();
+              if (pager) pager.querySelectorAll('button')[step < 0 ? 0 : 1].focus({ preventScroll: true });
+            };
+          } else {
+            child.textContent = (page + 1) + '/' + pages;
+            child.setAttribute('aria-label', 'Страница ' + (page + 1) + ' из ' + pages);
+          }
+          control.appendChild(child);
+        });
+        var marker = window.L.marker(group.coords, {
+          keyboard: false,
+          zIndexOffset: 1000,
+          icon: window.L.divIcon({ className: 'group-fan-pager-icon', html: control, iconSize: [144, 48], iconAnchor: [72, 24] })
+        });
+        if (!state.groupEveningVisible) marker.addTo(state.map);
+        return marker;
+      }
       function renderGroupMarkers(resetExpansion) {
         if (expandedGroup && (resetExpansion || state.map.getZoom() < expandedGroup.zoom)) expandedGroup = undefined;
         var groups = new Map();
@@ -2318,20 +2363,40 @@
             return;
           }
           var center = state.map.project(group.coords);
-          var radius = Math.max(48, 24 / Math.sin(Math.PI / group.points.length));
-          group.points.forEach(function (point, member) {
-            var angle = 2 * Math.PI * member / group.points.length;
-            var displayed = state.map.unproject({
-              x: center.x + radius * Math.cos(angle),
-              y: center.y + radius * Math.sin(angle)
-            });
-            var index = group.indexes[member];
+          var size = state.map.getSize();
+          var maxRadius = Math.max(48, Math.min(size.x, size.y) / 2 - 48);
+          var spacing = 24 * Math.SQRT2;
+          var capacity = Math.floor(Math.PI / Math.asin(spacing / maxRadius));
+          var radius = Math.max(48, spacing / Math.sin(Math.PI / group.points.length));
+          var slots = [];
+          if (group.points.length > capacity) {
+            radius = maxRadius;
+            for (var slot = 0; slot < capacity; slot++) {
+              var direction = 2 * Math.PI * slot / capacity - Math.PI / 2;
+              var x = radius * Math.cos(direction), y = radius * Math.sin(direction);
+              if (Math.abs(x) >= 96 || Math.abs(y) >= 48) slots.push([x, y]);
+            }
+            capacity = slots.length;
+          }
+          var pages = Math.ceil(group.points.length / capacity);
+          var page = Math.min(expandedGroup.pages.get(group.index) || 0, pages - 1);
+          var start = page * capacity;
+          var members = group.points.slice(start, start + capacity);
+          if (pages > 1) groups.set('pager-' + group.index, {
+            coords: group.coords, points: [], page: page, pages: pages, owner: group
+          });
+          members.forEach(function (point, member) {
+            var angle = 2 * Math.PI * member / members.length - Math.PI / 2;
+            var offset = slots[member] || [radius * Math.cos(angle), radius * Math.sin(angle)];
+            var displayed = state.map.unproject({ x: center.x + offset[0], y: center.y + offset[1] });
+            var index = group.indexes[start + member];
             groups.set(index, { coords: [displayed.lat, displayed.lng], index: index, points: [point] });
           });
         });
         renderedGroups.forEach(function (previous, index) {
           var group = groups.get(index);
           if (group && group.coords[0] === previous.coords[0] && group.coords[1] === previous.coords[1] &&
+              group.page === previous.page && group.pages === previous.pages &&
               group.points.length === previous.points.length && group.points.every(function (point, member) {
                 return point === previous.points[member];
               })) {
@@ -2342,7 +2407,9 @@
           delete state.markers[index];
         });
         groups.forEach(function (group, index) {
-          if (renderedGroups.get(index) !== group) renderGroupMarker(group);
+          if (renderedGroups.get(index) === group) return;
+          if (group.owner) state.markers[index] = renderGroupPager(group.owner, group.page, group.pages);
+          else renderGroupMarker(group);
         });
         renderedGroups = groups;
       }
@@ -2576,6 +2643,60 @@
       trustArrows.setAttribute('aria-pressed', String(shown));
     });
     el.profilePointControl.appendChild(trustArrows);
+    var groupSearch = document.createElement('details');
+    groupSearch.className = 'group-search';
+    groupSearch.innerHTML = '<summary class="button secondary">Поиск на карте</summary>' +
+      '<div class="group-search-body"><form><label for="groupPeopleQuery">Имя или псевдоним</label>' +
+      '<input type="search" id="groupPeopleQuery" autocomplete="off">' +
+      '<label for="groupEveningQuery">Название или адрес встречи</label>' +
+      '<input type="search" id="groupEveningQuery" autocomplete="off">' +
+      '<button class="button secondary" type="submit">Показать на карте</button><p role="status"></p></form></div>';
+    el.profilePointMenu.appendChild(groupSearch);
+    var peopleQuery = groupSearch.querySelector('#groupPeopleQuery');
+    var eveningQuery = groupSearch.querySelector('#groupEveningQuery');
+    var searchStatus = groupSearch.querySelector('[role="status"]');
+    groupSearch.querySelector('form').addEventListener('submit', function (event) {
+      event.preventDefault();
+      var coords = eveningActive ? meetupEventMarkers.filter(function (event) {
+        return event.matchesFilter;
+      }).map(function (event) { return event.coords; }) : (state.groupSearchPoints || function () { return []; })();
+      searchStatus.textContent = coords.length ? '' : 'Ничего не найдено';
+      if (!coords.length) return;
+      state.groupMapInteracted = true;
+      fitMapPoints(coords);
+      groupSearch.open = false;
+      groupSearch.querySelector('summary').focus();
+    });
+    peopleQuery.addEventListener('input', function () {
+      state.groupQuery = peopleQuery.value.trim().toLocaleLowerCase();
+      searchStatus.textContent = '';
+      document.body.classList.toggle('group-people-search-active', Boolean(state.groupQuery));
+      if (state.renderGroupMarkers) state.renderGroupMarkers(true);
+    });
+    eveningQuery.addEventListener('input', function () {
+      state.eveningQuery = eveningQuery.value.trim().toLocaleLowerCase();
+      searchStatus.textContent = '';
+      if (state.renderEvening) state.renderEvening();
+    });
+    if (window.createMapAddressSearch) {
+      var addressSearch = window.createMapAddressSearch({
+        panel: groupSearch.querySelector('.group-search-body'),
+        idPrefix: 'groupMapAddress',
+        selectPoint: function (lat, lng) {
+          peopleQuery.value = '';
+          peopleQuery.dispatchEvent(new Event('input'));
+          state.groupMapInteracted = true;
+          var center = state.map.getCenter();
+          state.map.setView([lat, lng + 360 * Math.round((center.lng - lng) / 360)], Math.max(state.map.getZoom(), 15), { animate: false });
+          groupSearch.open = false;
+          groupSearch.querySelector('summary').focus();
+        }
+      });
+      groupSearch.addEventListener('toggle', function () {
+        if (groupSearch.open) addressSearch.open();
+        else addressSearch.close();
+      });
+    }
     el.groupGraphLink.href = (/(^|\.)doverabot\.ru$/i.test(window.location.hostname)
       ? 'https://d3.doverabot.ru/' : '/graph/') + '?tgr=' + encodeURIComponent(chatId);
     el.groupGraphLink.hidden = true;
@@ -2926,6 +3047,9 @@
       var authenticated = state.auth && state.auth.auth_token;
       var eventsActive = eveningActive && !groupOffersActive;
       document.body.classList.toggle('events-map-active', eventsActive);
+      groupSearch.hidden = groupOffersActive;
+      if (groupSearch.hidden) groupSearch.open = false;
+      searchStatus.textContent = '';
       meetupAdd.hidden = !eventsActive || !authenticated;
       if (!eventsActive) meetupResult.hidden = true;
       var mine = meetupFilter.value === 'mine';
@@ -3527,10 +3651,11 @@
           var places = (meetupData ? meetupData.events : []).filter(function (place) {
             if (mine && meetupOwnStatus.value !== 'all' && place.status !== meetupOwnStatus.value) return false;
             if (!mine && Boolean(place.excluded) !== (filter === 'excluded')) return false;
-            return filter !== 'liked' || place.liked;
+            return (filter !== 'liked' || place.liked) &&
+              matchesGroupSearch(state.eveningQuery, [place.title, place.address]);
           });
           var sharedPlaceMatches = false;
-          if (sharedPlace) {
+          if (sharedPlace && (!state.eveningQuery || places.some(function (place) { return String(place.id) === String(sharedPlace.id); }))) {
             places = places.filter(function (place) {
               if (String(place.id) !== String(sharedPlace.id)) return true;
               sharedPlaceMatches = true;
