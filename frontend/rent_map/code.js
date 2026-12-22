@@ -1310,6 +1310,33 @@
     return [[ownPoint.lat, ownPoint.lng]].concat(bounds);
   }
 
+  function separateOwnMarker(map, ownMarker, spots, moveSpot) {
+    var ownPoint = ownMarker.getLatLng(), centerPoint = map.getCenter();
+    var ownPixel = map.project([ownPoint.lat, ownPoint.lng]);
+    var mapCenter = map.project([centerPoint.lat, centerPoint.lng]), mapSize = map.getSize();
+    var nearEdge = Math.abs(mapCenter.x - ownPixel.x) > mapSize.x / 2 - 96 ||
+      Math.abs(mapCenter.y - ownPixel.y) > mapSize.y / 2 - 96;
+    var firstAngle = nearEdge ? Math.atan2(mapCenter.y - ownPixel.y, mapCenter.x - ownPixel.x) : -Math.PI / 2;
+    spots.forEach(function (spot) {
+      if (spot.fixed || Math.abs(spot.pixel.x - ownPixel.x) >= spot.halfWidth + 24 ||
+          Math.abs(spot.pixel.y - ownPixel.y) >= 48) return;
+      // Move only the display anchor, keeping cluster membership and source coordinates.
+      for (var slot = 0; ; slot++) {
+        var angle = firstAngle + (slot % 8) * Math.PI / 4;
+        var radius = (Math.floor(slot / 8) + 1) * (spot.halfWidth + 48);
+        var candidate = { x: ownPixel.x + radius * Math.cos(angle), y: ownPixel.y + radius * Math.sin(angle) };
+        if (spots.some(function (other) {
+          return other !== spot && Math.abs(candidate.x - other.pixel.x) < spot.halfWidth + other.halfWidth &&
+            Math.abs(candidate.y - other.pixel.y) < 48;
+        })) continue;
+        var displayed = map.unproject(candidate);
+        moveSpot(spot, [displayed.lat, displayed.lng]);
+        spot.pixel = candidate;
+        break;
+      }
+    });
+  }
+
   function renderServiceOwnPoint() {
     var ownPoint = state.serviceOwnPoint;
     if (!ownPoint && !state.serviceOwnProfile && state.groupMapMode && state.auth && state.auth.user_uuid && state.groupData) {
@@ -2410,34 +2437,13 @@
           });
         });
         if (state.serviceOwnMarker) {
-          var ownPoint = state.serviceOwnMarker.getLatLng(), centerPoint = state.map.getCenter();
-          var ownPixel = state.map.project([ownPoint.lat, ownPoint.lng]);
-          var mapCenter = state.map.project([centerPoint.lat, centerPoint.lng]), mapSize = state.map.getSize();
-          var nearEdge = Math.abs(mapCenter.x - ownPixel.x) > mapSize.x / 2 - 96 ||
-            Math.abs(mapCenter.y - ownPixel.y) > mapSize.y / 2 - 96;
-          var firstAngle = nearEdge ? Math.atan2(mapCenter.y - ownPixel.y, mapCenter.x - ownPixel.x) : -Math.PI / 2;
           var spots = Array.from(groups.values(), function (group) {
             return { group: group, pixel: state.map.project(group.coords), halfWidth: group.owner ? 72 : 24 };
           });
-          spots.forEach(function (spot) {
-            if (Math.abs(spot.pixel.x - ownPixel.x) >= spot.halfWidth + 24 ||
-                Math.abs(spot.pixel.y - ownPixel.y) >= 48) return;
-            // Move only the display anchor, keeping cluster membership and source coordinates.
-            for (var slot = 0; ; slot++) {
-              var angle = firstAngle + (slot % 8) * Math.PI / 4;
-              var radius = (Math.floor(slot / 8) + 1) * (spot.halfWidth + 48);
-              var candidate = { x: ownPixel.x + radius * Math.cos(angle), y: ownPixel.y + radius * Math.sin(angle) };
-              if (spots.some(function (other) {
-                return other !== spot && Math.abs(candidate.x - other.pixel.x) < spot.halfWidth + other.halfWidth &&
-                  Math.abs(candidate.y - other.pixel.y) < 48;
-              })) continue;
-              var displayed = state.map.unproject(candidate);
-              var group = spot.group;
-              groups.set(group.owner ? 'pager-' + group.owner.index : group.index,
-                Object.assign({}, group, { coords: [displayed.lat, displayed.lng] }));
-              spot.pixel = candidate;
-              break;
-            }
+          separateOwnMarker(state.map, state.serviceOwnMarker, spots, function (spot, coords) {
+            var group = spot.group;
+            groups.set(group.owner ? 'pager-' + group.owner.index : group.index,
+              Object.assign({}, group, { coords: coords }));
           });
         }
         renderedGroups.forEach(function (previous, index) {
@@ -2465,18 +2471,31 @@
         var viewer = points.find(function (point) { return viewerUuid && point.uuid === viewerUuid; });
         state.renderGroupTrustLinks = function () {
           var byId = new Map();
+          var locations = [];
           renderedGroups.forEach(function (group) {
-            group.points.forEach(function (point) { byId.set(String(point.id), group.coords); });
+            group.points.forEach(function (point) { byId.set(String(point.id), locations.length); });
+            locations.push(group.coords);
           });
           if (viewer && state.serviceOwnMarker) {
             var own = state.serviceOwnMarker.getLatLng();
-            byId.set(String(viewer.id), [own.lat, own.lng]);
+            byId.set(String(viewer.id), locations.length);
+            locations.push([own.lat, own.lng]);
           }
+          var groups = new Map(), directions = new Set(), largestCount = 2;
           state.groupData.links.forEach(function (link, index) {
-            var from = byId.get(String(link.source)), to = byId.get(String(link.target));
-            if (!['t', 'mt'].includes(link.attitude)) return;
+            var source = byId.get(String(link.source)), target = byId.get(String(link.target));
+            if (source === undefined || target === undefined || source === target || !['t', 'mt'].includes(link.attitude)) return;
+            var direction = source + ':' + target, key = direction + ':' + link.attitude;
+            if (!groups.has(key)) groups.set(key, { index: index, source: source, target: target, count: 0 });
+            directions.add(direction);
+            largestCount = Math.max(largestCount, ++groups.get(key).count);
+          });
+          var representatives = new Map();
+          groups.forEach(function (group) { representatives.set(group.index, group); });
+          state.groupData.links.forEach(function (link, index) {
+            var group = representatives.get(index);
             var line = state.markers['link-' + index], arrow = state.markers['arrow-' + index];
-            if (!from || !to || from === to) {
+            if (!group) {
               if (line) {
                 state.map.removeLayer(line);
                 state.map.removeLayer(arrow);
@@ -2485,20 +2504,26 @@
               }
               return;
             }
+            var from = locations[group.source], to = locations[group.target];
+            var weight = 3 + 5 * Math.log(group.count) / Math.log(largestCount);
+            var mixed = groups.has(group.source + ':' + group.target + ':' + (link.attitude === 't' ? 'mt' : 't'));
+            var reciprocal = directions.has(group.target + ':' + group.source);
+            var extraBend = mixed && link.attitude === 'mt' ? 32 : 0;
             var start = state.map.project(from), end = state.map.project(to);
             var dx = end.x - start.x, dy = end.y - start.y, distance = Math.hypot(dx, dy);
             var path = [start, end], arrowPoint = { x: start.x + dx * 0.65, y: start.y + dy * 0.65 };
             var tangentX = dx, tangentY = dy, control1, control2, arrowStep = 13;
             // Bend short links outside the avatars and put reciprocal arrows on opposite sides.
-            if (distance >= 1 && distance < 100) {
-              var offsetX = -dy / distance * 68 * 4 / 3, offsetY = dx / distance * 68 * 4 / 3;
-              var along = 1 / 3 - 20 / distance;
+            if (distance >= 1 && (distance < 100 || mixed || reciprocal)) {
+              var bend = (distance < 100 ? 68 : 16) + extraBend;
+              var offsetX = -dy / distance * bend * 4 / 3, offsetY = dx / distance * bend * 4 / 3;
+              var along = 1 / 3 - (distance < 100 ? 20 / distance : 0);
               control1 = { x: start.x + dx * along + offsetX, y: start.y + dy * along + offsetY };
               control2 = { x: end.x - dx * along + offsetX, y: end.y - dy * along + offsetY };
             } else if (distance < 1) {
-              var side = String(link.source) < String(link.target) ? -1 : 1;
-              control1 = { x: start.x + side * 64, y: start.y - 48 };
-              control2 = { x: end.x + side * 64, y: end.y + 48 };
+              var side = group.source < group.target ? -1 : 1;
+              control1 = { x: start.x + side * (64 + extraBend), y: start.y - 48 };
+              control2 = { x: end.x + side * (64 + extraBend), y: end.y + 48 };
               arrowStep = 10;
             }
             if (control1) {
@@ -2525,10 +2550,11 @@
               iconSize: [24, 24], iconAnchor: [12, 12]
             });
             if (line) {
+              line.setStyle({ weight: weight });
               line.setLatLngs(coords);
               arrow.setLatLng(arrowCoords).setIcon(icon);
             } else {
-              state.markers['link-' + index] = window.L.polyline(coords, { className:'group-trust-line', color: link.attitude === 'mt' ? '#a32828' : '#176b4b', dashArray: link.attitude === 'mt' ? '5 5' : undefined, weight: 3, opacity: 0.85, interactive: false, smoothFactor: 0 });
+              state.markers['link-' + index] = window.L.polyline(coords, { className:'group-trust-line', color: link.attitude === 'mt' ? '#a32828' : '#176b4b', dashArray: link.attitude === 'mt' ? '5 5' : undefined, weight: weight, opacity: 0.85, interactive: false, smoothFactor: 0 });
               state.markers['arrow-' + index] = window.L.marker(arrowCoords, {
                 interactive: false, keyboard: false, zIndexOffset: 1000, icon: icon
               });
@@ -3810,6 +3836,14 @@
             eveningMarkers.push(clusterPopup);
             clusterPopup.setLatLng(coords).setContent(clusterCards(events)).openOn(state.map);
           }
+          if (state.serviceOwnMarker) {
+            var spots = Array.from(clusters.values(), function (cluster) {
+              return { cluster: cluster, pixel: cluster.pixel, halfWidth: 24, fixed: cluster.events.length === 1 };
+            });
+            separateOwnMarker(state.map, state.serviceOwnMarker, spots, function (spot, coords) {
+              spot.cluster.displayCoords = coords;
+            });
+          }
           clusters.forEach(function (cluster) {
             var events = cluster.events;
             var first = events[0];
@@ -3819,7 +3853,7 @@
               return;
             }
             var title = 'Встречи: ' + events.length;
-            var marker = window.L.marker(first.coords, {
+            var marker = window.L.marker(cluster.displayCoords || first.coords, {
               title: title, alt: title,
               icon: window.L.divIcon({
                 className: 'service-evening-point evening-event meetup-cluster',
