@@ -363,12 +363,14 @@ body.dating-standalone {
 }
 
 .dating-game-round-label {
-    position: absolute;
+    position: fixed;
     inset-block-start: calc(var(--dating-game-controls-top) + 10px);
-    inset-inline: 52px;
+    left: 50%;
+    transform: translateX(-50%);
     width: fit-content;
     max-width: calc(100% - 104px);
-    margin: 0 auto;
+    margin: 0;
+    box-sizing: border-box;
     padding: 0.4rem 0.65rem;
     z-index: 3;
     background: var(--tg-theme-bg-color, #f8faf8);

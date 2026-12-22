@@ -1450,6 +1450,21 @@
     var name = document.createElement('strong');
     name.textContent = profile.first_name || profile.title || 'Вы';
     card.append(avatar, name);
+    if (state.serviceOwnMarker) {
+      var center = document.createElement('button');
+      center.type = 'button';
+      center.textContent = '⊙';
+      center.title = 'Показать мою точку на карте';
+      center.setAttribute('aria-label', center.title);
+      center.addEventListener('click', function () {
+        var marker = state.serviceOwnMarker;
+        if (!marker) return;
+        state.groupMapInteracted = true;
+        var point = marker.getLatLng();
+        state.map.setView([point.lat, point.lng], Math.max(state.map.getZoom(), 15), { animate: false });
+      });
+      card.appendChild(center);
+    }
     var edit = document.createElement('button');
     edit.type = 'button';
     edit.textContent = 'Изменить мою точку';
@@ -2393,6 +2408,37 @@
             groups.set(index, { coords: [displayed.lat, displayed.lng], index: index, points: [point] });
           });
         });
+        if (state.serviceOwnMarker) {
+          var ownPoint = state.serviceOwnMarker.getLatLng(), centerPoint = state.map.getCenter();
+          var ownPixel = state.map.project([ownPoint.lat, ownPoint.lng]);
+          var mapCenter = state.map.project([centerPoint.lat, centerPoint.lng]), mapSize = state.map.getSize();
+          var nearEdge = Math.abs(mapCenter.x - ownPixel.x) > mapSize.x / 2 - 96 ||
+            Math.abs(mapCenter.y - ownPixel.y) > mapSize.y / 2 - 96;
+          var firstAngle = nearEdge ? Math.atan2(mapCenter.y - ownPixel.y, mapCenter.x - ownPixel.x) : -Math.PI / 2;
+          var spots = Array.from(groups.values(), function (group) {
+            return { group: group, pixel: state.map.project(group.coords), halfWidth: group.owner ? 72 : 24 };
+          });
+          spots.forEach(function (spot) {
+            if (Math.abs(spot.pixel.x - ownPixel.x) >= spot.halfWidth + 24 ||
+                Math.abs(spot.pixel.y - ownPixel.y) >= 48) return;
+            // Move only the display anchor, keeping cluster membership and source coordinates.
+            for (var slot = 0; ; slot++) {
+              var angle = firstAngle + (slot % 8) * Math.PI / 4;
+              var radius = (Math.floor(slot / 8) + 1) * (spot.halfWidth + 48);
+              var candidate = { x: ownPixel.x + radius * Math.cos(angle), y: ownPixel.y + radius * Math.sin(angle) };
+              if (spots.some(function (other) {
+                return other !== spot && Math.abs(candidate.x - other.pixel.x) < spot.halfWidth + other.halfWidth &&
+                  Math.abs(candidate.y - other.pixel.y) < 48;
+              })) continue;
+              var displayed = state.map.unproject(candidate);
+              var group = spot.group;
+              groups.set(group.owner ? 'pager-' + group.owner.index : group.index,
+                Object.assign({}, group, { coords: [displayed.lat, displayed.lng] }));
+              spot.pixel = candidate;
+              break;
+            }
+          });
+        }
         renderedGroups.forEach(function (previous, index) {
           var group = groups.get(index);
           if (group && group.coords[0] === previous.coords[0] && group.coords[1] === previous.coords[1] &&
@@ -2408,7 +2454,7 @@
         });
         groups.forEach(function (group, index) {
           if (renderedGroups.get(index) === group) return;
-          if (group.owner) state.markers[index] = renderGroupPager(group.owner, group.page, group.pages);
+          if (group.owner) state.markers[index] = renderGroupPager(Object.assign({}, group.owner, { coords: group.coords }), group.page, group.pages);
           else renderGroupMarker(group);
         });
         renderedGroups = groups;
@@ -2645,18 +2691,24 @@
     el.profilePointControl.appendChild(trustArrows);
     var groupSearch = document.createElement('details');
     groupSearch.className = 'group-search';
-    groupSearch.innerHTML = '<summary class="button secondary">Поиск на карте</summary>' +
-      '<div class="group-search-body"><form><label for="groupPeopleQuery">Имя или псевдоним</label>' +
-      '<input type="search" id="groupPeopleQuery" autocomplete="off">' +
-      '<label for="groupEveningQuery">Название или адрес встречи</label>' +
-      '<input type="search" id="groupEveningQuery" autocomplete="off">' +
-      '<button class="button secondary" type="submit">Показать на карте</button><p role="status"></p></form></div>';
+    groupSearch.innerHTML = '<summary class="button secondary" aria-label="Поиск на карте" title="Поиск на карте">⌕</summary>' +
+      '<div class="group-search-body"><form><label for="groupMapQuery">Имя, встреча или место</label>' +
+      '<input type="search" id="groupMapQuery" autocomplete="off">' +
+      '<button class="button secondary" type="submit">Показать совпадения</button><p role="status"></p></form></div>';
     el.profilePointMenu.appendChild(groupSearch);
-    var peopleQuery = groupSearch.querySelector('#groupPeopleQuery');
-    var eveningQuery = groupSearch.querySelector('#groupEveningQuery');
+    var mapQuery = groupSearch.querySelector('#groupMapQuery');
     var searchStatus = groupSearch.querySelector('[role="status"]');
     groupSearch.querySelector('form').addEventListener('submit', function (event) {
       event.preventDefault();
+      var query = mapQuery.value.trim().toLocaleLowerCase();
+      if (eveningActive) {
+        state.eveningQuery = query;
+        if (state.renderEvening) state.renderEvening();
+      } else {
+        state.groupQuery = query;
+        document.body.classList.toggle('group-people-search-active', Boolean(query));
+        if (state.renderGroupMarkers) state.renderGroupMarkers(true);
+      }
       var coords = eveningActive ? meetupEventMarkers.filter(function (event) {
         return event.matchesFilter;
       }).map(function (event) { return event.coords; }) : (state.groupSearchPoints || function () { return []; })();
@@ -2667,24 +2719,12 @@
       groupSearch.open = false;
       groupSearch.querySelector('summary').focus();
     });
-    peopleQuery.addEventListener('input', function () {
-      state.groupQuery = peopleQuery.value.trim().toLocaleLowerCase();
-      searchStatus.textContent = '';
-      document.body.classList.toggle('group-people-search-active', Boolean(state.groupQuery));
-      if (state.renderGroupMarkers) state.renderGroupMarkers(true);
-    });
-    eveningQuery.addEventListener('input', function () {
-      state.eveningQuery = eveningQuery.value.trim().toLocaleLowerCase();
-      searchStatus.textContent = '';
-      if (state.renderEvening) state.renderEvening();
-    });
+    mapQuery.addEventListener('input', function () { searchStatus.textContent = ''; });
     if (window.createMapAddressSearch) {
       var addressSearch = window.createMapAddressSearch({
         panel: groupSearch.querySelector('.group-search-body'),
-        idPrefix: 'groupMapAddress',
+        input: mapQuery,
         selectPoint: function (lat, lng) {
-          peopleQuery.value = '';
-          peopleQuery.dispatchEvent(new Event('input'));
           state.groupMapInteracted = true;
           var center = state.map.getCenter();
           state.map.setView([lat, lng + 360 * Math.round((center.lng - lng) / 360)], Math.max(state.map.getZoom(), 15), { animate: false });

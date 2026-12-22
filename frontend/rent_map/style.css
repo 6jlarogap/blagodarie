@@ -1013,6 +1013,7 @@ h2 {
   display: inline-flex;
   align-items: center;
 }
+.group-profile-card button { min-width: 48px; }
 
 .group-profile-actions {
   display: flex;
@@ -1505,15 +1506,13 @@ h2 {
 .group-fan-pager button { min-width: 48px; min-height: 48px; font-size: 20px; }
 .group-fan-pager [aria-disabled="true"] { opacity: .45; }
 .group-search { pointer-events: auto; width: fit-content; max-width: 100%; }
-.group-search > summary { min-height: 48px; cursor: pointer; background: white; }
+.group-search > summary { min-width: 48px; min-height: 48px; cursor: pointer; background: white; font-size: 24px; }
 .group-search-body { display: grid; gap: 4px; padding: 8px; max-width: 100%; background: white; border-radius: 8px; }
 .group-search-body form { display: grid; gap: 4px; margin: 0; }
 .group-search-body p { margin: 0; }
 .group-search-body input { min-width: 0; min-height: 48px; font: inherit; }
 .group-search-body .map-address-search { position: static; max-width: 100%; }
-.group-search-body .map-address-search input { width: 8em; }
-.group-map-mode:not(.events-map-active) .group-search :is(label[for="groupEveningQuery"], #groupEveningQuery),
-.events-map-active .group-search :is(label[for="groupPeopleQuery"], #groupPeopleQuery, .map-address-search),
+.group-search-body .map-address-search[hidden] { display: none; }
 .dating-map-active .group-search,
 .group-people-search-active:not(.events-map-active) .group-trust-arrow,
 .group-people-search-active:not(.events-map-active) .group-trust-line { display: none; }

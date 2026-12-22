@@ -5,12 +5,14 @@
     form.className = 'map-address-search';
     form.hidden = true;
     var idPrefix = config.idPrefix || 'mapAddress';
-    form.innerHTML = '<button type="button" class="map-address-toggle" aria-expanded="false">Поиск адреса</button><div class="map-address-body" hidden><label for="' + idPrefix + 'Query">Адрес или место</label><div class="map-address-entry"><input id="' + idPrefix + 'Query" type="search" autocomplete="off" placeholder="Адрес или место"><button type="submit">Найти</button></div><p role="status"></p><div id="' + idPrefix + 'Results" class="map-address-results"></div><small>Поиск: Nominatim · данные <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">© OpenStreetMap contributors</a></small></div>';
+    var attribution = '<small>Поиск: Nominatim · данные <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">© OpenStreetMap contributors</a></small>';
+    var feedback = '<p role="status"></p><div id="' + idPrefix + 'Results" class="map-address-results"></div>' + attribution;
+    form.innerHTML = config.input ? '<button type="submit">Найти место</button>' + feedback : '<button type="button" class="map-address-toggle" aria-expanded="false">Поиск адреса</button><div class="map-address-body" hidden><label for="' + idPrefix + 'Query">Адрес или место</label><div class="map-address-entry"><input id="' + idPrefix + 'Query" type="search" autocomplete="off" placeholder="Адрес или место"><button type="submit">Найти</button></div>' + feedback + '</div>';
     config.panel.appendChild(form);
-    var input = form.querySelector('input');
-    var toggle = form.querySelector('.map-address-toggle');
+    var input = config.input || form.querySelector('input');
+    var toggle = !config.input && form.querySelector('.map-address-toggle');
     var body = form.querySelector('.map-address-body');
-    toggle.addEventListener('click', function () {
+    if (toggle) toggle.addEventListener('click', function () {
       body.hidden = !body.hidden;
       toggle.setAttribute('aria-expanded', String(!body.hidden));
       if (!body.hidden) input.focus();
@@ -48,10 +50,12 @@
             if (!active || generation !== current) return;
             config.selectPoint(coords[1], coords[0]);
             clear();
-            input.value = label;
-            body.hidden = true;
-            toggle.setAttribute('aria-expanded', 'false');
-            toggle.focus();
+            if (toggle) {
+              input.value = label;
+              body.hidden = true;
+              toggle.setAttribute('aria-expanded', 'false');
+              toggle.focus();
+            }
           });
           results.appendChild(button);
         });
@@ -61,7 +65,7 @@
       }
     });
     return {
-      open: function () { active = true; form.hidden = false; body.hidden = true; toggle.setAttribute('aria-expanded', 'false'); input.value = ''; clear(); },
+      open: function () { active = true; form.hidden = false; if (toggle) { body.hidden = true; toggle.setAttribute('aria-expanded', 'false'); input.value = ''; } clear(); },
       close: function () { active = false; form.hidden = true; generation++; clear(); }
     };
   };

@@ -50,7 +50,8 @@
             refresh();
         });
         lobby.setAttribute('aria-label', 'Лобби');
-        lobby.append(lobbyBody, lobbyResult);
+        const lobbyError = element('div');
+        lobby.append(lobbyBody, lobbyResult, lobbyError);
         const lobbyInvite = trustArrows && appendGameActions(lobby, lobby);
         const lobbyClose = button('К карте', () => lobby.close());
         const lobbyBack = button('Назад', () => (onBack || onCancelPoint)?.());
@@ -88,7 +89,7 @@
         let requestVersion = 0;
         let pendingRefresh;
         const cancelRequests = new Set();
-        function request(path, method, data) {
+        function request(path, method, data, timeoutMs = 30000) {
             const controller = new window.AbortController();
             let cancel;
             let timer;
@@ -97,7 +98,7 @@
                     reject(new Error('timeout'));
                     controller.abort();
                 };
-                timer = window.setTimeout(cancel, 30000);
+                timer = window.setTimeout(cancel, timeoutMs);
             });
             cancelRequests.add(cancel);
             const response = Promise.resolve().then(() => {
@@ -251,9 +252,10 @@
         async function readLobby() {
             const version = ++requestVersion;
             try {
-                const next = await request('lobby/');
+                const next = await request('lobby/', undefined, undefined, state ? 30000 : 10000);
                 if (!active || version !== requestVersion) return false;
                 if (!next || typeof next !== 'object') throw new Error('lobby response unavailable');
+                window.clearMiniAppError(lobbyError);
                 const errorTarget = status.nextElementSibling;
                 if (errorTarget?.classList.contains('dating-lobby-error')) {
                     window.clearMiniAppError(errorTarget);
@@ -267,8 +269,9 @@
                 return true;
             } catch (error) {
                 if (active && version === requestVersion) {
-                    let errorTarget = status.nextElementSibling;
-                    if (!errorTarget?.classList.contains('dating-lobby-error')) {
+                    if (!state) lobbyResult.replaceChildren();
+                    let errorTarget = lobby.open ? lobbyError : status.nextElementSibling;
+                    if (!lobby.open && !errorTarget?.classList.contains('dating-lobby-error')) {
                         errorTarget = document.createElement('div');
                         errorTarget.className = 'dating-lobby-error';
                         status.after(errorTarget);
