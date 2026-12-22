@@ -259,7 +259,7 @@ async def cmd_update_profile(message: Message, state: FSMContext):
     )
     photo = await Misc.get_user_photo(message.from_user)
     if photo:
-        payload['photo'] = photo
+        payload.update(photo=photo, telegram_initial_photo='refresh')
     status, profile = await Misc.put_user_properties(**payload)
     if status != 200:
         await message.reply(Misc.MSG_ERROR_API)

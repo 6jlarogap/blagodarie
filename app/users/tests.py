@@ -2320,6 +2320,42 @@ class ApiVpnMvpTests(TestCase):
 
 
 @override_settings(TELEGRAM_BOT_TOKEN='123456:test-token')
+class ApiProfilePhotoPauseTests(TestCase):
+
+    @mock.patch('users.views.PhotoModel.get_photo')
+    def test_manual_upload_is_rejected_and_trusted_refresh_preserves_manual_photo(self, get_photo):
+        user = User.objects.create_user(username='manual-photo-user', first_name='Manual Photo')
+        profile = Profile.objects.create(
+            user=user, photo='manual.jpg', photo_original_filename='manual.jpg',
+        )
+        client = APIClient()
+        client.force_authenticate(user=user)
+        payload = {'uuid': str(profile.uuid), 'photo': 'manual-upload'}
+
+        response = client.post('/api/profile', {'first_name': 'New', **payload}, format='json')
+        self.assertEqual(response.status_code, 400, response.data)
+        self.assertFalse(User.objects.filter(first_name='New').exists())
+
+        for marker in ('1', 'refresh'):
+            response = client.put('/api/profile', {**payload, 'telegram_initial_photo': marker}, format='json')
+            self.assertEqual(response.status_code, 400, response.data)
+
+        response = client.put('/api/profile', {
+            **payload, 'tg_token': '123456:test-token',
+        }, format='json')
+        self.assertEqual(response.status_code, 400, response.data)
+
+        response = client.put('/api/profile', {
+            **payload, 'tg_token': '123456:test-token', 'telegram_initial_photo': 'refresh',
+        }, format='json')
+        self.assertEqual(response.status_code, 200, response.data)
+        profile.refresh_from_db()
+        self.assertEqual(profile.photo.name, 'manual.jpg')
+        self.assertEqual(profile.photo_original_filename, 'manual.jpg')
+        get_photo.assert_not_called()
+
+
+@override_settings(TELEGRAM_BOT_TOKEN='123456:test-token')
 class ApiProfileGeodataTests(TestCase):
 
     def test_coordinate_write_survives_reverse_geocoder_failure(self):

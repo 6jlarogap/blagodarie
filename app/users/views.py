@@ -1522,8 +1522,6 @@ class ApiProfile(CreateUserMixin, UuidMixin, GenderMixin, FrontendMixin, Telegra
                 photo_content=photo_content,
             )
             previous_photo = profile.photo.name if profile.has_telegram_photo() else None
-            if not previous_photo:
-                profile.delete_from_media()
             filename = filename or getattr(request.data['photo'], 'name', PhotoModel.DEFAULT_FNAME)
             profile.photo.save(filename, photo)
             if previous_photo:
@@ -1631,6 +1629,8 @@ class ApiProfile(CreateUserMixin, UuidMixin, GenderMixin, FrontendMixin, Telegra
         try:
             got_tg_token = False
             status_code = status.HTTP_200_OK
+            if request.data.get('photo'):
+                raise ServiceException('Загрузка фото временно недоступна')
             if request.data.get('tg_token') and request.data.get('tg_uid'):
                 data = self.post_tg_data(request)
                 raise SkipException
@@ -1753,7 +1753,6 @@ class ApiProfile(CreateUserMixin, UuidMixin, GenderMixin, FrontendMixin, Telegra
                 )
 
             profile = user.profile
-            self.save_photo(request, profile)
             fmt = request.data.get('fmt')
             if link_id and fmt == '3d-force-graph':
                 data = profile.data_dict(request, fmt=fmt, thumb=dict(mark_dead=True))
@@ -1798,6 +1797,10 @@ class ApiProfile(CreateUserMixin, UuidMixin, GenderMixin, FrontendMixin, Telegra
                 raise NotAuthenticated
             else:
                 user, profile = self.check_user_or_owned_uuid(request, need_uuid=True)
+
+            telegram_photo_mode = request.data.get('telegram_initial_photo') if got_tg_token else None
+            if request.data.get('photo') and telegram_photo_mode not in ('1', 'refresh'):
+                raise ServiceException('Загрузка фото временно недоступна')
 
             if not profile.is_person and any(field in request.data for field in (
                 'gender', 'dob', 'is_dead', 'dod', 'did_bot_start', 'did_meet', 'username_inviter',
@@ -1864,11 +1867,9 @@ class ApiProfile(CreateUserMixin, UuidMixin, GenderMixin, FrontendMixin, Telegra
                 ).get(pk=profile.pk)
             )
             if 'photo' in request.data:
-                if got_tg_token and request.data.get('telegram_initial_photo') == '1':
-                    if not profile.photo:
+                if telegram_photo_mode in ('1', 'refresh'):
+                    if not profile.photo or (telegram_photo_mode == 'refresh' and profile.has_telegram_photo()):
                         self.save_photo(request, profile, filename='telegram/photo.jpg')
-                elif request.data.get('photo'):
-                    self.save_photo(request, profile)
                 else:
                     if profile.has_telegram_photo():
                         Profile.delete_unreferenced_photo_on_commit(profile.photo.name)

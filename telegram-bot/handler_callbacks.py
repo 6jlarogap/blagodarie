@@ -1164,6 +1164,10 @@ async def cbq_photo(callback: CallbackQuery, state: FSMContext):
     if not response_check:
         await Misc.answer_callback_notice(callback, Misc.MSG_CALLBACK_AUTH)
         return
+    status, response = await Misc.get_user_by_uuid(uuid)
+    if status != 200 or not Misc.is_photo_downloaded(response):
+        await Misc.answer_callback_notice(callback, 'Загрузка фото временно недоступна')
+        return
     inline_button_cancel = Misc.inline_button_cancel()
     await state.set_state(FSMphoto.ask)
     await state.update_data(
@@ -1171,65 +1175,23 @@ async def cbq_photo(callback: CallbackQuery, state: FSMContext):
         card_message_id=card_message_id,
         card_type=card_type,
     )
-    prompt_photo = Misc.PROMPT_PHOTO
-    status, response = await Misc.get_user_by_uuid(uuid)
-    if status == 200 and Misc.is_photo_downloaded(response):
-        prompt_photo += '\n' + Misc.PROMPT_PHOTO_REMOVE
-        callback_data_remove = Misc.CALLBACK_DATA_UUID_TEMPLATE % dict(
-            keyboard_type=KeyboardType.PHOTO_REMOVE,
-            sep=KeyboardType.SEP,
-            uuid=uuid,
-        )
-        inline_btn_remove = InlineKeyboardButton(
-            text='Удалить',
-            callback_data=callback_data_remove,
-        )
-        buttons = [[inline_button_cancel, inline_btn_remove]]
-    else:
-        buttons = [[inline_button_cancel]]
-    await callback.message.reply(prompt_photo, reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons))
+    callback_data_remove = Misc.CALLBACK_DATA_UUID_TEMPLATE % dict(
+        keyboard_type=KeyboardType.PHOTO_REMOVE,
+        sep=KeyboardType.SEP,
+        uuid=uuid,
+    )
+    inline_btn_remove = InlineKeyboardButton(text='Удалить', callback_data=callback_data_remove)
+    await callback.message.reply(
+        'Загрузка фото временно недоступна.\n' + Misc.PROMPT_PHOTO_REMOVE,
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[inline_button_cancel, inline_btn_remove]]),
+    )
     await callback.answer()
 
 
 @router.message(F.chat.type.in_((ChatType.PRIVATE,)), StateFilter(FSMphoto.ask))
 async def process_photo(message: Message, state: FSMContext):
-    msg_error = '<b>Ошибка</b>. Фото не внесено.\n'
-    if message.content_type != ContentType.PHOTO or \
-       message.photo[-1].file_size > settings.DOWNLOAD_PHOTO_MAX_SIZE * 1024 * 1024:
-        await message.reply(
-            Misc.MSG_ERROR_PHOTO_ONLY,
-            reply_markup=Misc.reply_markup_cancel_row(),
-        )
-        return
-    data = await state.get_data()
-    if response_check := await Misc.check_owner_by_uuid(owner_tg_user=message.from_user, uuid=data.get('uuid')):
-        image = await Misc.get_file_bytes(message.photo[-1])
-        image = base64.b64encode(image).decode('UTF-8')
-        status_put, response_put = await Misc.put_user_properties(
-            uuid=data['uuid'],
-            photo=image,
-        )
-        if status_put == 200:
-            card_message_id = data.get('card_message_id')
-            if data.get('card_type') == Misc.CARD_TYPE_MEET:
-                await message.reply(f'Фото внесено')
-                await Misc.show_edit_meet(
-                    message.from_user.id,
-                    response_put,
-                )
-            else:
-                await message.reply(f'{Misc.get_deeplink_with_name(response_put)} : фото внесено')
-                await Misc.show_card(response_put, response_check, message.from_user)
-        elif status_put == 400:
-            if response_put.get('message'):
-                await message.reply(msg_error + response_put['message'])
-            else:
-                await message.reply(msg_error + Misc.MSG_ERROR_API)
-        else:
-            await message.reply(msg_error + Misc.MSG_ERROR_API)
-    else:
-        await message.reply(msg_error + Misc.MSG_ERROR_API)
     await state.clear()
+    await message.reply('Загрузка фото временно недоступна')
 
 
 @router.callback_query(F.data.regexp(Misc.RE_KEY_SEP % (

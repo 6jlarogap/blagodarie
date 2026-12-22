@@ -373,6 +373,7 @@ class PrivateEntryFeedbackTests(unittest.IsolatedAsyncioTestCase):
             first_name='New',
             last_name='Name',
             photo='base64-photo',
+            telegram_initial_photo='refresh',
         )
         show_card.assert_awaited_once_with(
             profile=updated_profile,

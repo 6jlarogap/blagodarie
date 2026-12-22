@@ -18,6 +18,18 @@ class LegacyProfileMediaCallbackFeedbackTests(unittest.IsolatedAsyncioTestCase):
         self.common = import_fresh('common')
         self.handler_callbacks = import_fresh('handler_callbacks')
 
+    async def test_stale_photo_upload_clears_state_without_sending_photo_to_api(self):
+        state = FakeState({'uuid': 'person-uuid'})
+        message = FakeMessage()
+        with mock.patch.object(
+            self.handler_callbacks.Misc, 'put_user_properties', mock.AsyncMock(),
+        ) as put_user_properties:
+            await self.handler_callbacks.process_photo(message, state)
+
+        put_user_properties.assert_not_awaited()
+        self.assertEqual(await state.get_data(), {})
+        self.assertEqual(message.replies[0].text, 'Загрузка фото временно недоступна')
+
     async def test_malformed_photo_callback_shows_notice_and_skips_auth(self):
         callback = FakeCallback(
             f'{self.common.KeyboardType.PHOTO}{self.common.KeyboardType.SEP}'
