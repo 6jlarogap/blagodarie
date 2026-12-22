@@ -1014,6 +1014,26 @@ h2 {
   align-items: center;
 }
 .group-profile-card button { min-width: 48px; }
+.group-profile-card .group-profile-center {
+  justify-content: center;
+  width: 48px;
+  height: 48px;
+  margin: 6px 8px;
+  padding: 0;
+  border: 1px solid #176b4b;
+  border-radius: 50%;
+  background: #176b4b;
+  color: white;
+  cursor: pointer;
+}
+.group-profile-center svg {
+  width: 24px;
+  height: 24px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+}
+.group-profile-center:focus-visible { outline: 3px solid #f59e0b; outline-offset: 2px; }
 
 .group-profile-actions {
   display: flex;

@@ -1453,7 +1453,8 @@
     if (state.serviceOwnMarker) {
       var center = document.createElement('button');
       center.type = 'button';
-      center.textContent = '⊙';
+      center.className = 'group-profile-center';
+      center.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10c0 6-8 12-8 12S4 16 4 10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="2.5"/></svg>';
       center.title = 'Показать мою точку на карте';
       center.setAttribute('aria-label', center.title);
       center.addEventListener('click', function () {
@@ -2458,13 +2459,32 @@
           else renderGroupMarker(group);
         });
         renderedGroups = groups;
+        if (state.renderGroupTrustLinks) state.renderGroupTrustLinks();
       }
       if (authenticated && state.map) {
-        var byId = new Map(points.map(function (point) { return [String(point.id), groupCoordinates(point)]; }));
+        var viewer = points.find(function (point) { return viewerUuid && point.uuid === viewerUuid; });
         state.renderGroupTrustLinks = function () {
+          var byId = new Map();
+          renderedGroups.forEach(function (group) {
+            group.points.forEach(function (point) { byId.set(String(point.id), group.coords); });
+          });
+          if (viewer && state.serviceOwnMarker) {
+            var own = state.serviceOwnMarker.getLatLng();
+            byId.set(String(viewer.id), [own.lat, own.lng]);
+          }
           state.groupData.links.forEach(function (link, index) {
             var from = byId.get(String(link.source)), to = byId.get(String(link.target));
-            if (!['t', 'mt'].includes(link.attitude) || !from || !to || String(link.source) === String(link.target)) return;
+            if (!['t', 'mt'].includes(link.attitude)) return;
+            var line = state.markers['link-' + index], arrow = state.markers['arrow-' + index];
+            if (!from || !to || from === to) {
+              if (line) {
+                state.map.removeLayer(line);
+                state.map.removeLayer(arrow);
+                delete state.markers['link-' + index];
+                delete state.markers['arrow-' + index];
+              }
+              return;
+            }
             var start = state.map.project(from), end = state.map.project(to);
             var dx = end.x - start.x, dy = end.y - start.y, distance = Math.hypot(dx, dy);
             var path = [start, end], arrowPoint = { x: start.x + dx * 0.65, y: start.y + dy * 0.65 };
@@ -2504,20 +2524,22 @@
               className: link.attitude === 'mt' ? 'group-trust-arrow group-mistrust-arrow' : 'group-trust-arrow', html: '<span style="transform:rotate(' + angle + 'deg)">▲</span>',
               iconSize: [24, 24], iconAnchor: [12, 12]
             });
-            var line = state.markers['link-' + index], arrow = state.markers['arrow-' + index];
             if (line) {
               line.setLatLngs(coords);
               arrow.setLatLng(arrowCoords).setIcon(icon);
             } else {
-              state.markers['link-' + index] = window.L.polyline(coords, { className:'group-trust-line', color: link.attitude === 'mt' ? '#a32828' : '#176b4b', dashArray: link.attitude === 'mt' ? '5 5' : undefined, weight: 3, opacity: 0.85, interactive: false, smoothFactor: 0 }).addTo(state.map);
+              state.markers['link-' + index] = window.L.polyline(coords, { className:'group-trust-line', color: link.attitude === 'mt' ? '#a32828' : '#176b4b', dashArray: link.attitude === 'mt' ? '5 5' : undefined, weight: 3, opacity: 0.85, interactive: false, smoothFactor: 0 });
               state.markers['arrow-' + index] = window.L.marker(arrowCoords, {
                 interactive: false, keyboard: false, zIndexOffset: 1000, icon: icon
-              }).addTo(state.map);
+              });
+              if (!state.groupEveningVisible) {
+                state.markers['link-' + index].addTo(state.map);
+                state.markers['arrow-' + index].addTo(state.map);
+              }
             }
           });
           if (state.updateDatingTrustLinks) state.updateDatingTrustLinks();
         };
-        state.renderGroupTrustLinks();
       }
       if (state.groupEveningVisible) Object.keys(state.markers).forEach(function (key) { state.map.removeLayer(state.markers[key]); });
       renderServiceOwnPoint();
@@ -3063,7 +3085,6 @@
       });
       state.map.on('zoomend', function () {
         if (state.renderGroupMarkers) state.renderGroupMarkers();
-        if (state.renderGroupTrustLinks) state.renderGroupTrustLinks();
         if (eveningActive && state.renderEvening) {
           window.clearTimeout(eveningTimer);
           state.renderEvening();
