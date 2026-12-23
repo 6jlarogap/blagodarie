@@ -22,22 +22,37 @@ assert.match(html, /#graph-search-body\s*\{[^}]*width:\s*min\(260px/);
 assert.match(source, /graph_search_body\.addEventListener\('keydown'/);
 assert.match(source, /Graph = ForceGraph3D\(\{\s*controlType: 'orbit'\s*\}\)/);
 const viewerExpression = source.match(/const presentation_viewer = ([\s\S]*?) : null;/)[1];
-const presentationViewer = new Function('embedded_group', 'service_mode', 'auth_data', `return ${viewerExpression} : null`);
-assert.equal(presentationViewer(false, true, { user_id: 99 }), null, 'offer rosters never add a nonparticipant viewer');
-assert.equal(presentationViewer(true, false, { user_id: 99 }), null, 'embedded groups use only the parent dataset');
+const presentationViewer = new Function('trust_graph_route', 'embedded_group', 'service_mode', 'auth_data', `return ${viewerExpression} : null`);
+assert.equal(presentationViewer(false, false, true, { user_id: 99 }), null, 'offer rosters never add a nonparticipant viewer');
+assert.equal(presentationViewer(false, true, false, { user_id: 99 }), null, 'embedded groups use only the parent dataset');
+assert.equal(presentationViewer(true, false, false, { user_id: 99 }), null, 'full trust graph uses only the response nodes');
 assert.match(source, /else if \(embedded_group \|\| service_mode\) \{\s*set_graph_data\(data, true\);\s*\} else \{[\s\S]*?await append_graph_links\(snapshot_links\)/);
 const compile = (text, env) => new Function('env', `with (env) { return (${text}); }`)(env);
 const drawStart = source.indexOf('    function node_draw(node)');
 const drawEnd = source.indexOf('\n    const presentation_viewer', drawStart);
 assert(drawStart >= 0 && drawEnd > drawStart);
-const drawNode = compile(source.slice(drawStart, drawEnd).trim(), {
+const labelSource = source.slice(source.indexOf('    function graph_node_label('), source.indexOf('    function refresh_node_photo('));
+let labelsCreated = 0;
+class LabelSprite extends THREE.Sprite {
+    constructor(text, textHeight, color) {
+        super(new THREE.SpriteMaterial({ color }));
+        this.text = text;
+        this.textHeight = textHeight;
+        labelsCreated++;
+    }
+}
+const drawEnvironment = {
     THREE,
-    SpriteText: THREE.Sprite,
+    SpriteText: LabelSprite,
     neutral_node_texture: null,
     data: null,
     nodeSize: () => 10,
     node_text_color: () => '#000000',
-});
+    node_label_height: 0.2,
+    graph_label_visible: () => true,
+};
+drawEnvironment.graph_node_label = compile(labelSource.trim(), drawEnvironment);
+const drawNode = compile(source.slice(drawStart, drawEnd).trim(), drawEnvironment);
 const depthNode = { first_name: 'Depth test', __photoTexture: new THREE.Texture() };
 const depthSprite = drawNode(depthNode);
 assert.equal(depthSprite.material.depthTest, true, 'portraits must respect nearer geometry');
@@ -45,10 +60,57 @@ assert.equal(depthSprite.material.depthWrite, true, 'near portraits must occlude
 assert.equal(depthNode.__labelObj.material.depthTest, true, 'far labels must respect portrait depth');
 assert.equal(depthNode.__labelObj.parent, depthSprite);
 assert(depthNode.__labelObj.renderOrder > depthSprite.renderOrder);
+assert.equal(labelsCreated, 1);
+drawEnvironment.graph_label_visible = () => false;
+const overviewSprite = drawNode(depthNode);
+assert.equal(overviewSprite.children.length, 0);
+assert.equal(depthNode.__labelObj, null);
+assert.equal(labelsCreated, 1, 'mobile overview skips label allocation even on redraw');
 const functionText = (name, next) => source.slice(source.indexOf(`    function ${name}()`), source.indexOf(`    function ${next}()`, source.indexOf(`    function ${name}()`))).trim();
 const extract = (startMarker, endMarker) => source.slice(source.indexOf(startMarker), source.indexOf(endMarker, source.indexOf(startMarker))).trim();
 const findLoadedNodes = new Function(`return (${extract('    function find_loaded_nodes(', '    function set_graph_search_highlight(')})`)();
-const setSearchHighlight = new Function(`return (${extract('    function set_graph_search_highlight(', '    function clear_graph_search(')})`)();
+const setSearchHighlight = compile(extract('    function set_graph_search_highlight(', '    function clear_graph_search('), {
+    mobile_trust_graph: false,
+});
+{
+    const labelNode = { first_name: 'Zoom', __threeObj: new THREE.Sprite() };
+    const labelCamera = new THREE.PerspectiveCamera(50);
+    const labels = {
+        ...drawEnvironment, mobile_trust_graph: true, mobile_labels_visible: false,
+        DEFAULT_NODE_SIZE: 25, hovered_node: null, node_current: null,
+        Graph: {
+            camera: () => labelCamera,
+            controls: () => ({ target: new THREE.Vector3() }),
+            height: () => 600,
+            graphData: () => ({ nodes: [labelNode] }),
+        },
+    };
+    labels.graph_label_visible = compile(extract('    function graph_label_visible(', '    function graph_node_label('), labels);
+    const refreshMobileLabels = compile(functionText('refresh_mobile_labels', 'fit_graph_viewport'), labels);
+    labelCamera.position.z = 200;
+    refreshMobileLabels();
+    const zoomLabel = labelNode.__labelObj;
+    assert.equal(zoomLabel.visible, true);
+    labelCamera.position.z = 1000;
+    refreshMobileLabels();
+    assert.equal(zoomLabel.visible, false);
+    labelCamera.position.z = 200;
+    refreshMobileLabels();
+    assert.equal(labelNode.__labelObj, zoomLabel, 'zooming back in reuses the label');
+    labelCamera.position.z = 1000;
+    refreshMobileLabels();
+
+    const searchNode = { first_name: 'Search', __threeObj: new THREE.Sprite() };
+    const highlight = compile(extract('    function set_graph_search_highlight(', '    function clear_graph_search('), labels);
+    highlight(searchNode, true);
+    assert.equal(searchNode.__labelObj.visible, true);
+    highlight(searchNode, false);
+    assert.equal(searchNode.__labelObj.visible, false);
+    const detailNode = { first_name: 'Detail', __threeObj: new THREE.Sprite() };
+    const showDetail = compile(extract('    function show_node_detail(', '    function select_node('), labels);
+    showDetail(detailNode, true);
+    assert.equal(detailNode.__labelObj.visible, true);
+}
 const compileClearSearch = env => compile(extract('    function clear_graph_search()', '    function set_graph_search_open('), env);
 const compileSearchOpen = env => compile(extract('    function set_graph_search_open(', '    function select_graph_search_result('), env);
 const compileSelectSearch = env => compile(extract('    function select_graph_search_result(', '    function render_graph_search_results('), env);

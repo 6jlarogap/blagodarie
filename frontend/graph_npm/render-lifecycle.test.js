@@ -2,13 +2,62 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 
-import { nodePhotoUrl } from './node-visual.js';
+import { createPhotoTextureCache, nodePhotoUrl } from './node-visual.js';
 import {
     nodeSize,
     PROFILE_NODE_SIZE,
 } from './node-visual.js';
 import { allTrustPathLinks } from './trust-path-button.js';
-import { bindRenderLifecycle } from './render-lifecycle.js';
+import { bindRenderLifecycle, capGraphFrameRate } from './render-lifecycle.js';
+
+test('mobile photo cache shares in-flight and completed textures and retries failures', async () => {
+    const texture = {};
+    let requests = 0;
+    const load = createPhotoTextureCache({
+        async loadAsync() {
+            if (++requests === 1) throw new Error('load failed');
+            return texture;
+        },
+    });
+    const first = load('photo.jpg');
+    assert.equal(load('photo.jpg'), first);
+    await assert.rejects(first, /load failed/);
+    assert.equal(await load('photo.jpg'), texture);
+    assert.equal(await load('photo.jpg'), texture);
+    assert.equal(requests, 2);
+});
+
+test('mobile frame cap preserves the first frame and resumes a full draw after idle', context => {
+    let now = 0;
+    context.mock.method(performance, 'now', () => now);
+    const composer = {
+        frames: [],
+        render(frame) { this.frames.push(frame); },
+    };
+    capGraphFrameRate(composer);
+    for (now = 0; now < 1000; now++) composer.render(now);
+    assert.equal(composer.frames[0], 0);
+    assert.equal(composer.frames.length, 30);
+    now = 2500;
+    composer.render(now);
+    assert.equal(composer.frames.at(-1), now);
+});
+
+test('only same-origin IP-host thumbnails carry the deployed media version', context => {
+    const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
+    context.after(() => {
+        if (originalWindow) Object.defineProperty(globalThis, 'window', originalWindow);
+        else delete globalThis.window;
+    });
+    globalThis.window = { location: new URL('http://2.27.167.172/?dover=on') };
+    const photo = '/thumb/person.jpg?size=128&v=old';
+    assert.equal(nodePhotoUrl({ photo }), 'http://2.27.167.172/thumb/person.jpg?size=128&v=ip-media-20261113');
+    assert.equal(nodePhotoUrl({ photo: '/media/person.jpg' }), '/media/person.jpg');
+    const externalPhoto = 'https://d3.doverabot.ru/thumb/person.jpg';
+    assert.equal(nodePhotoUrl({ photo: externalPhoto }), externalPhoto);
+    globalThis.window.location = new URL('https://d3.doverabot.ru/?dover=on');
+    assert.equal(nodePhotoUrl({ photo }), photo);
+});
 
 test('shared graph renderer always creates visible photo nodes', async () => {
     const thumbnail = 'https://api.example/thumbnail/128x128.jpg';
@@ -25,7 +74,7 @@ test('shared graph renderer always creates visible photo nodes', async () => {
     assert.match(source, /sprite\.add\(label\);\s*node\.__labelObj = label;/);
     const showNodeDetail = source.match(/function show_node_detail[\s\S]*?\n    }/)[0];
     assert.doesNotMatch(showNodeDetail, /new SpriteText/);
-    assert.match(showNodeDetail, /node\.__labelObj\.visible = true/);
+    assert.match(showNodeDetail, /graph_node_label\(node, show \|\| graph_label_visible\(node\)\)/);
 });
 
 test('Schema renderer exposes a mobile reset-view control', async () => {
@@ -76,7 +125,8 @@ test('Schema renderer exposes a mobile reset-view control', async () => {
     assert.match(source, /Graph\.onEngineTick\(\(\) => \{[\s\S]*hide_graph_loading\(\)/);
     assert.match(source, /onProgress: update_graph_loading/);
     assert.match(source, /function refresh_node_photo\(node, material, texture\)/);
-    assert.match(source, /new THREE\.TextureLoader\(\)\.load\([\s\S]*refresh_node_photo/);
+    assert.match(source, /load_mobile_photo\(url\)\.then\(show_photo, keep_fallback\)/);
+    assert.match(source, /new THREE\.TextureLoader\(\)\.load\(url, show_photo, undefined, keep_fallback\)/);
     assert.match(source, /new THREE\.SpriteMaterial\(\{[\s\S]*map: photo_texture/);
     assert.match(apiSource, /content-length/);
     assert.match(apiSource, /response\.body[\s\S]*getReader\(\)/);

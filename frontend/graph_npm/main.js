@@ -76,9 +76,9 @@ import * as THREE from 'three';
 import SpriteText from 'three-spritetext';
 import ForceGraph3D from '3d-force-graph';
 import { DragControls } from 'three/examples/jsm/controls/DragControls.js';
-import { bindRenderLifecycle } from './render-lifecycle.js';
+import { bindRenderLifecycle, capGraphFrameRate } from './render-lifecycle.js';
 import { applyGroupGraphAccessibility, isGroupGraphMessage } from './group-graph-message.js';
-import { nodePhotoUrl, nodeSize } from './node-visual.js';
+import { createPhotoTextureCache, DEFAULT_NODE_SIZE, nodePhotoUrl, nodeSize } from './node-visual.js';
 import { allTrustPathLinks } from './trust-path-button.js';
 import { clearServiceGraph as clearScopedServiceGraph, clearServiceSelection as clearScopedServiceSelection,
     createServiceParticipantsReader, hasServiceOfferParameter } from './service-participants.js';
@@ -369,6 +369,7 @@ import { mergeGraphLinks, mergeGraphNodes } from './progressive-graph.js';
     let parm_rod = get_parm('rod') || '';
     let parm_dover=get_parm('dover') || '';;
     let parm_withalone = get_parm('withalone') || '';
+    let trust_graph_route = false;
 
     const parm_user_genesis_name = 'user_genesis_tree';
     let parm_user_genesis_tree = get_parm(parm_user_genesis_name);
@@ -506,6 +507,7 @@ import { mergeGraphLinks, mergeGraphNodes } from './progressive-graph.js';
         }
         parm_rod = ''; parm_dover = '';
     } else if (parm_rod || parm_dover) {
+        trust_graph_route = parm_dover === 'on' && !parm_rod && !parm_withalone && isNaN(parm_f) && isNaN(parm_q);
         api_get_parms =
             '/api/profile_genesis/all?fmt=3d-force-graph' +
             '&dover=' + parm_dover +
@@ -661,6 +663,28 @@ import { mergeGraphLinks, mergeGraphNodes } from './progressive-graph.js';
         return new THREE.CanvasTexture(canvas);
     })();
 
+    const mobile_trust_graph = trust_graph_route && window.matchMedia('(pointer: coarse)').matches;
+    const load_mobile_photo = mobile_trust_graph ? createPhotoTextureCache(new THREE.TextureLoader()) : null;
+    const node_label_height = 0.2;
+    let mobile_labels_visible = false;
+
+    function graph_label_visible(node) {
+        return !mobile_trust_graph || mobile_labels_visible || node === hovered_node ||
+            node === node_current || Boolean(node.__searchHighlight);
+    }
+
+    function graph_node_label(node, visible, sprite = node.__threeObj) {
+        if (node.__labelObj?.parent !== sprite) node.__labelObj = null;
+        if (visible && sprite && !node.__labelObj) {
+            const label = new SpriteText(node.first_name, node_label_height, node_text_color(node, 'rgba'));
+            label.renderOrder = 12;
+            sprite.add(label);
+            node.__labelObj = label;
+        }
+        if (node.__labelObj) node.__labelObj.visible = visible;
+        return node.__labelObj;
+    }
+
     function refresh_node_photo(node, material, texture) {
         if (texture) {
             node.__photoTexture = texture;
@@ -685,26 +709,19 @@ import { mergeGraphLinks, mergeGraphNodes } from './progressive-graph.js';
         const size = nodeSize(node, data && data.root_node);
         sprite.scale.set(size, size);
         if (!node.__photoTexture && !node.__photoFailed) {
-            new THREE.TextureLoader().load(
-                nodePhotoUrl(node),
-                texture => refresh_node_photo(node, material, texture),
-                undefined,
-                () => refresh_node_photo(node, material),
-            );
+            const url = nodePhotoUrl(node);
+            const show_photo = texture => refresh_node_photo(node, material, texture);
+            const keep_fallback = () => refresh_node_photo(node, material);
+            if (load_mobile_photo) load_mobile_photo(url).then(show_photo, keep_fallback);
+            else new THREE.TextureLoader().load(url, show_photo, undefined, keep_fallback);
         }
 
-        const label = new SpriteText();
-        label.text = node.first_name;
-        label.textHeight = 0.2;
-        label.color = node_text_color(node, 'rgba');
-        label.renderOrder = 12;
-        sprite.add(label);
-        node.__labelObj = label;
+        graph_node_label(node, graph_label_visible(node), sprite);
         sprite.center.set(0.5, -0.1);
         return sprite;
     }
 
-    const presentation_viewer = !embedded_group && !service_mode && auth_data && (auth_data.user_id != null || auth_data.user_uuid) ? {
+    const presentation_viewer = !trust_graph_route && !embedded_group && !service_mode && auth_data && (auth_data.user_id != null || auth_data.user_uuid) ? {
         id: auth_data.user_id ?? auth_data.user_uuid, uuid: auth_data.user_uuid,
         first_name: 'Вы', photo: '', tree_links: [], parents: {}, presentationOnly: true,
     } : null;
@@ -863,20 +880,20 @@ import { mergeGraphLinks, mergeGraphNodes } from './progressive-graph.js';
         show_trust_path();
     }
 
-    function show_node_detail(node) {
-        if (!node || !node.__threeObj || !node.__labelObj || node.__labelObj.parent !== node.__threeObj) return;
-        node.__labelObj.text = node.first_name;
-        node.__labelObj.color = node_text_color(node, 'rgba');
-        node.__labelObj.visible = true;
-        if (node.__searchHighlight) {
-            node.__labelObj.color = '#713f12';
-            node.__labelObj.textHeight = Math.max(node.__labelObj.textHeight, 0.28);
-        }
+    function show_node_detail(node, show = true) {
+        if (!node?.__threeObj) return;
+        const label = graph_node_label(node, show || graph_label_visible(node));
+        if (!label) return;
+        if (label.text !== node.first_name) label.text = node.first_name;
+        const color = node.__searchHighlight ? '#713f12' : node_text_color(node, 'rgba');
+        if (label.color !== color) label.color = color;
+        if (node.__searchHighlight && label.textHeight < 0.28) label.textHeight = 0.28;
     }
 
     function select_node(node) {
-        if (node_current !== node && node_current !== hovered_node) show_node_detail(node_current, false);
+        const previous_node = node_current;
         node_current = node;
+        if (previous_node !== node && previous_node !== hovered_node) show_node_detail(previous_node, false);
         show_node_detail(node, true);
     }
 
@@ -890,9 +907,10 @@ import { mergeGraphLinks, mergeGraphNodes } from './progressive-graph.js';
     }
 
     function set_graph_search_highlight(node, selected) {
-        if (!node?.__threeObj || !node.__labelObj) return;
+        if (!node?.__threeObj) return;
         const sprite = node.__threeObj;
-        const label = node.__labelObj;
+        const label = node.__labelObj || (selected && graph_node_label(node, true));
+        if (!label) return;
         if (selected) {
             if (!node.__searchHighlight) node.__searchHighlight = {
                 color: sprite.material.color.getHex(), labelColor: label.color,
@@ -907,8 +925,8 @@ import { mergeGraphLinks, mergeGraphNodes } from './progressive-graph.js';
             sprite.material.color.setHex(original.color);
             label.color = original.labelColor;
             label.textHeight = original.textHeight;
-            label.visible = original.visible;
             delete node.__searchHighlight;
+            label.visible = mobile_trust_graph ? graph_label_visible(node) : original.visible;
         }
     }
 
@@ -1113,6 +1131,18 @@ import { mergeGraphLinks, mergeGraphNodes } from './progressive-graph.js';
 
     const graph_container = $('#3d-graph')[0];
     let render_lifecycle = null;
+    function refresh_mobile_labels() {
+        const camera = Graph.camera();
+        const distance = camera.position.distanceTo(Graph.controls().target);
+        const view_height = 2 * distance * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) / camera.zoom;
+        const visible = node_label_height * DEFAULT_NODE_SIZE * Graph.height() >= 8 * view_height;
+        if (mobile_labels_visible === visible) return;
+        mobile_labels_visible = visible;
+        for (const node of Graph.graphData().nodes) {
+            graph_node_label(node, graph_label_visible(node));
+        }
+    }
+
     function fit_graph_viewport() {
         if (!Graph) return;
         const viewport = window.visualViewport;
@@ -1123,6 +1153,10 @@ import { mergeGraphLinks, mergeGraphNodes } from './progressive-graph.js';
         const width = Math.max(1, Math.floor(viewport ? viewport.width : window.innerWidth || graph_container.clientWidth));
         const height = Math.max(1, Math.floor(viewport_bottom - top));
         Graph.width(width).height(height);
+        if (mobile_trust_graph) {
+            refresh_mobile_labels();
+            render_lifecycle.resume();
+        }
     }
     function syncGraphDragObjects(controls, nodes) {
         controls.objects = nodes.map(node => node.__threeObj).filter(Boolean);
@@ -1200,8 +1234,9 @@ import { mergeGraphLinks, mergeGraphNodes } from './progressive-graph.js';
         .backgroundColor("#FFFFFF")
         .nodeLabel('first_name')
         .onNodeHover(node => {
-            if (hovered_node && hovered_node !== node_current) show_node_detail(hovered_node, false);
+            const previous_node = hovered_node;
             hovered_node = node;
+            if (previous_node && previous_node !== node_current) show_node_detail(previous_node, false);
             show_node_detail(node, true);
             let cursor = null;
             if (parm_user_genesis_tree) {
@@ -1770,6 +1805,10 @@ import { mergeGraphLinks, mergeGraphNodes } from './progressive-graph.js';
 
     function mount_graph() {
         Graph = Graph(graph_container);
+        if (mobile_trust_graph) {
+            capGraphFrameRate(Graph.postProcessingComposer());
+            Graph.d3AlphaMin(0.01);
+        }
         Graph.cameraPosition({ x: 900, y: 650, z: 1100 }, { x: 0, y: 0, z: 0 }, 0);
         Graph.d3AlphaDecay(0.08);
         Graph.cooldownTicks(0);
@@ -1827,6 +1866,10 @@ import { mergeGraphLinks, mergeGraphNodes } from './progressive-graph.js';
         graph_mounted = true;
         render_lifecycle = bindRenderLifecycle(Graph, document);
         fit_graph_viewport();
+        if (mobile_trust_graph) orbit.addEventListener('change', () => {
+            refresh_mobile_labels();
+            render_lifecycle.idle();
+        });
         refresh_viewer_anchor = () => {
             if (!viewer_anchor_active) return;
             if (viewer_anchor_refresh_frame !== null) return;
