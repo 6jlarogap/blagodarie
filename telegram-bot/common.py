@@ -2029,13 +2029,11 @@ class Misc(object):
         if group_id is None:
             raise ValueError('Group ID is required for a map card')
         text = (
-            'Мир вашему дому, Салам, Шалом, Намастэ!\n'
-            '. Нажмите кнопку Карта - откроется карта.\n'
-            '. Установите свою точку на карте и смотрите где другие участники!\n'
-            '. Нажмите «Куда пойти», отметьте понравившиеся места и нажмите «Пойти». Предлагайте свои встречи на карте.\n'
-            '. «Знакомства». Войдите в лобби, отметьте симпатии - и получите приглашение!\n'
-            '. Доверия участников можно смотреть и ставить на Сфере доверия.\n'
-            '. Посмотреть доверия любого пользователя телеграма - перешлите его сообщение @doverabot.'
+            'Мир — вашему дому!\n\n'
+            '1. Нажмите «Карта» и установите свою точку. Смотрите точки и доверия других участников. Отмечайте, кому доверяете и с кем желаете и не желаете встретиться.\n\n'
+            '2. Нажмите «Куда пойти». Отметьте желаемые и нежелаемые места. Нажмите «Пойти» — и получите приглашение в лучшую компанию в любимом месте. Кто ещё придёт — сюрприз!\n\n'
+            '3. Перейдите в «Знакомства» и нажмите «Вход». Отмечайте, кто вам нравится. Игра подберёт вам пару из взаимных симпатий. С кем встретитесь — сюрприз!\n\n'
+            'Доброго пути!'
         )
         origin = f'p_{group_id}'
         signature = hmac.digest(settings.TOKEN.encode(), origin.encode('ascii'), 'sha256').hex()[:32]
@@ -2122,7 +2120,7 @@ class Misc(object):
             print(f'Saved group card: pk={identity} result={result} detail={detail}', flush=True)
 
         after = 0
-        changed = unchanged = recovered = 0
+        changed = unchanged = 0
         failures = Counter()
         while True:
             status, cards = await cls.api_request(
@@ -2141,50 +2139,28 @@ class Misc(object):
             for card in cards:
                 text, markup = cls.group_map_card(card['pk'])
                 chat_id, message_id = card['chat_id'], card['pin_message_id']
-                detail = 'saved'
+                chat, chat_error = await telegram_call(bot.get_chat, chat_id=chat_id)
+                if chat_error:
+                    failures[chat_error] += 1
+                    report(card.get('pk'), 'failed', chat_error)
+                    continue
+                pinned = getattr(chat, 'pinned_message', None)
+                pin_id = getattr(pinned, 'message_id', None)
+                if (pin_id != message_id
+                        or not cls.is_recoverable_group_card(card, chat, pinned, text, markup)):
+                    failures['unverified_pin'] += 1
+                    report(card.get('pk'), 'failed', 'unverified_pin')
+                    continue
                 _, reason = await telegram_call(
                     bot.edit_message_text, edit=True, chat_id=chat_id, message_id=message_id,
                     text=text, reply_markup=markup,
                 )
-                if reason == 'missing_message':
-                    chat, chat_error = await telegram_call(bot.get_chat, chat_id=chat_id)
-                    if chat_error:
-                        failures[chat_error] += 1
-                        report(card.get('pk'), 'failed', chat_error)
-                        continue
-                    pinned = getattr(chat, 'pinned_message', None)
-                    pin_id = getattr(pinned, 'message_id', None)
-                    if not pinned or pin_id == message_id:
-                        failures['missing_message'] += 1
-                        report(card.get('pk'), 'failed', 'missing_message')
-                        continue
-                    if (not isinstance(pin_id, int) or pin_id <= 0
-                            or not cls.is_recoverable_group_card(card, chat, pinned, text, markup)):
-                        failures['unverified_pin'] += 1
-                        report(card.get('pk'), 'failed', 'unverified_pin')
-                        continue
-                    _, reason = await telegram_call(
-                        bot.edit_message_text, edit=True, chat_id=chat_id, message_id=pin_id,
-                        text=text, reply_markup=markup,
-                    )
-                    if reason in (None, 'current'):
-                        status, _ = await TgGroup.put(
-                            old_chat_id=chat_id, chat_id=chat_id, title=getattr(chat, 'title', None), type_=chat.type,
-                            pin_message_id=pin_id, username=getattr(chat, 'username', None),
-                        )
-                        if status != 200:
-                            failures['pin_id_write_failed'] += 1
-                            report(card.get('pk'), 'updated' if reason is None else 'current',
-                                   'pin_id_write_failed')
-                            continue
-                        recovered += 1
-                        detail = 'recovered'
                 if reason is None:
                     changed += 1
-                    report(card.get('pk'), 'updated', detail)
+                    report(card.get('pk'), 'updated', 'saved')
                 elif reason == 'current':
                     unchanged += 1
-                    report(card.get('pk'), 'current', detail)
+                    report(card.get('pk'), 'current', 'saved')
                 else:
                     failures[reason] += 1
                     report(card.get('pk'), 'failed', reason)
@@ -2192,7 +2168,7 @@ class Misc(object):
         reasons = ', '.join(f'{reason}={count}' for reason, count in sorted(failures.items())) or 'none'
         print(
             f'Saved group cards: {changed} updated, {unchanged} current, {sum(failures.values())} failed'
-            f'; {recovered} recovered; reasons: {reasons}',
+            f'; reasons: {reasons}',
             flush=True,
         )
 
@@ -2214,9 +2190,20 @@ class Misc(object):
         current_button = markup.inline_keyboard[0][0]
         current_url = current_button.url
         pin_text = getattr(pinned, 'text', None)
-        previous_card_text = text.replace('. «Знакомства». Войдите в лобби, отметьте симпатии - и получите приглашение!\n', '', 1)
+        previous_card_with_dating = (
+            'Мир вашему дому, Салам, Шалом, Намастэ!\n'
+            '. Нажмите кнопку Карта - откроется карта.\n'
+            '. Установите свою точку на карте и смотрите где другие участники!\n'
+            '. Нажмите «Куда пойти», отметьте понравившиеся места и нажмите «Пойти». Предлагайте свои встречи на карте.\n'
+            '. «Знакомства». Войдите в лобби, отметьте симпатии - и получите приглашение!\n'
+            '. Доверия участников можно смотреть и ставить на Сфере доверия.\n'
+            '. Посмотреть доверия любого пользователя телеграма - перешлите его сообщение @doverabot.'
+        )
+        previous_card_text = previous_card_with_dating.replace(
+            '. «Знакомства». Войдите в лобби, отметьте симпатии - и получите приглашение!\n', '', 1,
+        )
         if (len(rows) == 1 and url == current_url and label == current_button.text
-                and pin_text in (text, previous_card_text)):
+                and pin_text in (text, previous_card_with_dating, previous_card_text)):
             return True
         if label != 'Доверие':
             return False

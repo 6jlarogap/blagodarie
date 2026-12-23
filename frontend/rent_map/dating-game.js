@@ -353,7 +353,7 @@
             if (profileForm) { result.append(profileForm); return; }
             profileForm = element('section', '', 'dating-game-profile');
             roundLabel = element('p');
-            const join = button('Войти', () => {
+            const join = button('Вход', () => {
                 if (mutationCount || mutationUncertain) return;
                 if (!validPoint(point)) {
                     if (openProfilePointPicker) openPointEditor();

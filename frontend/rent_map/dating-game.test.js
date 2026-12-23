@@ -252,6 +252,7 @@ test('saved point does not automatically open editor', async () => {
     const game = fixture({...round, game_point: {latitude: 55, longitude: 37}}, false, {openProfilePointPicker: async () => {}});
     await settle();
     assert.deepEqual(game.current(), [55, 37]);
+    assert.equal(find(game.body, node => node.className === 'dating-game-join').textContent, 'Вход');
     game.release();
 });
 

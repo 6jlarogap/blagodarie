@@ -88,19 +88,37 @@ class CommonRuntimeDeeplinkTests(unittest.TestCase):
         self.assertIsNone(self.common.Misc.make_main_mini_app_url('map', chat_id=-100123, redirect='x'))
 
     def test_group_and_channel_pin_buttons(self):
+        expected_card = (
+            'Мир — вашему дому!\n\n'
+            '1. Нажмите «Карта» и установите свою точку. Смотрите точки и доверия других участников. '
+            'Отмечайте, кому доверяете и с кем желаете и не желаете встретиться.\n\n'
+            '2. Нажмите «Куда пойти». Отметьте желаемые и нежелаемые места. Нажмите «Пойти» — и получите '
+            'приглашение в лучшую компанию в любимом месте. Кто ещё придёт — сюрприз!\n\n'
+            '3. Перейдите в «Знакомства» и нажмите «Вход». Отмечайте, кто вам нравится. Игра подберёт вам пару '
+            'из взаимных симпатий. С кем встретитесь — сюрприз!\n\n'
+            'Доброго пути!'
+        )
+        card, card_markup = self.common.Misc.group_map_card(-100123)
+        self.assertEqual(card, expected_card)
+        self.assertEqual(card_markup.inline_keyboard[0][0].text, 'Карта')
+        self.assertRegex(card_markup.inline_keyboard[0][0].url, r'\?startapp=p_-100123_[0-9a-f]{32}$')
         for chat_type in ('group', 'supergroup', 'channel'):
             chat = types.SimpleNamespace(id=-100123, title='Тест', username='test_group', type=chat_type)
             with mock.patch.object(self.common.Misc, 'chat_pin_message_text', mock.AsyncMock(return_value='pin')):
-                text, markup = asyncio.run(self.common.Misc.make_pin_group_message(chat))
+                text, markup = asyncio.run(self.common.Misc.make_pin_group_message(
+                    chat, group_id=chat.id if chat_type != 'channel' else None,
+                ))
             buttons = markup.inline_keyboard[0]
             if chat_type == 'channel':
                 self.assertEqual(text, 'pin')
                 self.assertEqual([b.text for b in buttons], ['Карта', 'Схема'])
                 self.assertEqual(buttons[1].url, 'https://t.me/DoveraBot?startapp=g_-100123')
             else:
-                self.assertEqual(text, 'Мир вашему дому!\nЭта группа входит в пространство доверия.\nНажмите на кнопку Доверие - поставьте свою точку на открывшейся карте, и поставьте доверия вашим знакомым! Берегите честь смолоду!\n@doverabot')
-                self.assertEqual([b.text for b in buttons], ['Доверие'])
-            self.assertEqual(buttons[0].url, 'https://t.me/DoveraBot?startapp=m_-100123')
+                self.assertEqual(text, expected_card)
+                self.assertEqual([b.text for b in buttons], ['Карта'])
+                self.assertRegex(buttons[0].url, r'\?startapp=p_-100123_[0-9a-f]{32}$')
+            if chat_type == 'channel':
+                self.assertEqual(buttons[0].url, 'https://t.me/DoveraBot?startapp=m_-100123')
 
     def test_sent_message_survives_storage_failure_and_send_failure_is_logged(self):
         chat = types.SimpleNamespace(id=-100123, title='Тест', username='', type='group')
