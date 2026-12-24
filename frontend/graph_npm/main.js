@@ -663,6 +663,7 @@ import { mergeGraphLinks, mergeGraphNodes } from './progressive-graph.js';
         return new THREE.CanvasTexture(canvas);
     })();
 
+    const load_node_photos = !trust_graph_route || get_parm('photos') !== 'off';
     const mobile_trust_graph = trust_graph_route && window.matchMedia('(pointer: coarse)').matches;
     const load_mobile_photo = mobile_trust_graph ? createPhotoTextureCache(new THREE.TextureLoader()) : null;
     const node_label_height = 0.2;
@@ -708,7 +709,7 @@ import { mergeGraphLinks, mergeGraphNodes } from './progressive-graph.js';
         sprite.renderOrder = 11;
         const size = nodeSize(node, data && data.root_node);
         sprite.scale.set(size, size);
-        if (!node.__photoTexture && !node.__photoFailed) {
+        if (load_node_photos && !node.__photoTexture && !node.__photoFailed) {
             const url = nodePhotoUrl(node);
             const show_photo = texture => refresh_node_photo(node, material, texture);
             const keep_fallback = () => refresh_node_photo(node, material);

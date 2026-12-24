@@ -72,6 +72,8 @@ test('shared graph renderer always creates visible photo nodes', async () => {
     assert.match(source, /const neutral_node_texture = \(\(\) => \{[\s\S]*new THREE\.CanvasTexture\(canvas\)/);
     assert.match(source, /context\.arc\(32, 32, 29, 0, Math\.PI \* 2\)/);
     assert.match(source, /sprite\.add\(label\);\s*node\.__labelObj = label;/);
+    assert.match(source, /const load_node_photos = !trust_graph_route \|\| get_parm\('photos'\) !== 'off';/);
+    assert.match(source, /if \(load_node_photos && !node\.__photoTexture && !node\.__photoFailed\) \{\s*const url = nodePhotoUrl\(node\);/);
     const showNodeDetail = source.match(/function show_node_detail[\s\S]*?\n    }/)[0];
     assert.doesNotMatch(showNodeDetail, /new SpriteText/);
     assert.match(showNodeDetail, /graph_node_label\(node, show \|\| graph_label_visible\(node\)\)/);
