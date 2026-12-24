@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import * as THREE from 'three';
 import { DragControls } from 'three/examples/jsm/controls/DragControls.js';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { TrackballControls } from 'three/examples/jsm/controls/TrackballControls.js';
 import { clearServiceGraph } from './service-participants.js';
 import { mergeGraphLinks, mergeGraphNodes } from './progressive-graph.js';
 
@@ -20,7 +21,15 @@ assert.match(html, /#graph-search\s*\{[^}]*left:\s*12px/);
 assert.match(html, /#graph-search\s*\{[^}]*width:\s*fit-content/);
 assert.match(html, /#graph-search-body\s*\{[^}]*width:\s*min\(260px/);
 assert.match(source, /graph_search_body\.addEventListener\('keydown'/);
-assert.match(source, /Graph = ForceGraph3D\(\{\s*controlType: 'orbit'\s*\}\)/);
+assert.match(source, /Graph = ForceGraph3D\(\{\s*controlType: trust_graph_route \? 'trackball' : 'orbit'\s*\}\)/);
+const trustRouteExpression = source.match(/trust_graph_route = (parm_dover[^;]+);/)[1];
+const trustRoute = new Function('parm_dover', 'parm_rod', 'parm_withalone', 'parm_f', 'parm_q', `return ${trustRouteExpression};`);
+assert.equal(trustRoute('on', '', '', NaN, NaN), true);
+assert.equal(trustRoute('', '', '', NaN, NaN), false);
+assert.equal(trustRoute('on', 'on', '', NaN, NaN), false);
+assert.equal(trustRoute('on', '', 'on', NaN, NaN), false);
+assert.equal(trustRoute('on', '', '', 1, NaN), false);
+assert.equal(trustRoute('on', '', '', NaN, 1), false);
 const viewerExpression = source.match(/const presentation_viewer = ([\s\S]*?) : null;/)[1];
 const presentationViewer = new Function('trust_graph_route', 'embedded_group', 'service_mode', 'auth_data', `return ${viewerExpression} : null`);
 assert.equal(presentationViewer(false, false, true, { user_id: 99 }), null, 'offer rosters never add a nonparticipant viewer');
@@ -45,6 +54,7 @@ const drawEnvironment = {
     THREE,
     SpriteText: LabelSprite,
     neutral_node_texture: null,
+    load_node_photos: true,
     data: null,
     nodeSize: () => 10,
     node_text_color: () => '#000000',
@@ -507,13 +517,14 @@ camera.position.set(0, 0, 10); camera.lookAt(0, 0, 0); camera.updateMatrixWorld(
 send('pointerdown', 10, 50, 50);
 assert.equal(active, true, 'replacement starts with a real active node drag');
 replacementNode.__data = { x: 0, y: 0, z: 0, fx: 1, fz: 3 };
-const dragState = { obj: replacementNode, node: replacementNode.__data, controls: orbit,
+const dragState = { obj: replacementNode, node: replacementNode.__data,
     fx: replacementNode.__data.fx, fy: undefined, fz: replacementNode.__data.fz, rotate: true, pan: true };
 let graphData, dirty = false, resumed = 0, reheated = 0;
 const staleSprite = new THREE.Sprite(new THREE.SpriteMaterial({ color: '#ffffff' }));
 const staleNode = { __threeObj: staleSprite, __labelObj: { color: '#222222', textHeight: 0.2, visible: true } };
 setSearchHighlight(staleNode, true);
 const dataEnv = { render_lifecycle: { resume() { resumed++; } }, active_node_drag: dragState, drag_controls: drag,
+    controls: orbit, rotateKey: 'enableRotate', panKey: 'enablePan',
     data: { nodes: [], links: [] }, presentation_viewer: null, confirmed_links: [], mergeGraphNodes, mergeGraphLinks,
     drag_objects_dirty: dirty, Graph: { graphData(data) { graphData = data; }, d3ReheatSimulation() { reheated++; } },
     graph_search_selected: staleNode, graph_search_results: [{ id: 88 }], graph_search_input: new UiElement(),
@@ -603,3 +614,56 @@ send('pointercancel', 10, 50, 50);
 assert.equal(gate.consumeClick(), true, 'graph replacement cancellation remains click-suppressed');
 
 gate.dispose(); drag.dispose(); orbit.dispose();
+
+const trackballElement = new Element();
+trackballElement.ownerDocument.documentElement = { clientLeft: 0, clientTop: 0 };
+const previousWindow = globalThis.window;
+globalThis.window = { pageXOffset: 0, pageYOffset: 0, addEventListener() {}, removeEventListener() {} };
+const trackballCamera = new THREE.PerspectiveCamera(60, 1, 0.1, 100);
+trackballCamera.position.set(0, 0, 10);
+const trackball = new TrackballControls(trackballCamera, trackballElement);
+trackball.staticMoving = true;
+const trackballDrag = new DragControls([], trackballCamera, trackballElement);
+const trackballGate = bindGraphPointerGate(trackballElement, trackball, trackballDrag, () => {});
+const touch = (type, pointerId, x, y) => trackballElement.dispatchEvent(new PointerEvent(type, {
+    pointerId, clientX: x, clientY: y, pageX: x, pageY: y, pointerType: 'touch', button: 0,
+    isPrimary: pointerId === 1,
+}));
+const swipePositions = axis => {
+    trackball.reset();
+    const positions = [];
+    for (let swipe = 0; swipe < 9; swipe++) {
+        touch('pointerdown', 1, 50, 50);
+        for (let coordinate = 55; coordinate <= 95; coordinate += 5) {
+            touch('pointermove', 1, axis === 'x' ? coordinate : 50, axis === 'y' ? coordinate : 50);
+            trackball.update();
+            positions.push(trackballCamera.position.clone());
+        }
+        touch('pointerup', 1, axis === 'x' ? 95 : 50, axis === 'y' ? 95 : 50);
+    }
+    return positions;
+};
+const vertical = swipePositions('y').map(position => position.y);
+assert.ok(Math.max(...vertical) > 9 && Math.min(...vertical) < -9, 'swipes pass both poles');
+const horizontal = swipePositions('x');
+assert.ok(horizontal.some(position => position.x > 9) && horizontal.some(position => position.x < -9) &&
+    horizontal.some(position => position.z < -9), 'horizontal swipes make a full revolution');
+const stopped = trackballCamera.position.clone();
+trackball.update();
+assert.ok(trackballCamera.position.distanceTo(stopped) < 1e-9, 'rotation stops when the swipe ends');
+assert.equal(trackballGate.consumeClick(), true, 'a swipe suppresses the profile click');
+touch('pointerdown', 1, 50, 50);
+touch('pointerup', 1, 50, 50);
+assert.equal(trackballGate.consumeClick(), false, 'a tap allows the profile click');
+const distance = trackballCamera.position.length();
+touch('pointerdown', 1, 30, 50);
+touch('pointerdown', 2, 70, 50);
+assert.equal(trackballDrag.enabled, false);
+touch('pointermove', 2, 90, 50);
+trackball.update();
+assert.ok(trackballCamera.position.length() < distance, 'pinch changes the zoom');
+touch('pointerup', 2, 90, 50);
+touch('pointerup', 1, 30, 50);
+assert.equal(trackballDrag.enabled, true);
+trackballGate.dispose(); trackballDrag.dispose(); trackball.dispose();
+globalThis.window = previousWindow;

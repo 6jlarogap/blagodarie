@@ -1174,7 +1174,7 @@ import { mergeGraphLinks, mergeGraphNodes } from './progressive-graph.js';
                 element.dispatchEvent(new PointerEvent('pointerleave'));
                 drag.enabled = false;
                 finishDrag();
-                orbit.enableRotate = orbit.enablePan = orbit.enableZoom = true;
+                if ('enableRotate' in orbit) orbit.enableRotate = orbit.enablePan = orbit.enableZoom = true;
             }
         };
         const move = event => {
@@ -1220,7 +1220,7 @@ import { mergeGraphLinks, mergeGraphNodes } from './progressive-graph.js';
         Graph.graphData(graphData);
         drag_objects_dirty = true;
     };
-    Graph = ForceGraph3D({ controlType: 'orbit' })
+    Graph = ForceGraph3D({ controlType: trust_graph_route ? 'trackball' : 'orbit' })
         .enableNodeDrag(false)
         .nodeThreeObject(node => node_draw(node))
         .nodePositionUpdate((nodeObject, coords, node) => anchor_viewer_node(nodeObject, node))
@@ -1813,8 +1813,11 @@ import { mergeGraphLinks, mergeGraphNodes } from './progressive-graph.js';
         Graph.cameraPosition({ x: 900, y: 650, z: 1100 }, { x: 0, y: 0, z: 0 }, 0);
         Graph.d3AlphaDecay(0.08);
         Graph.cooldownTicks(0);
-        const orbit = Graph.controls();
-        orbit.touches.TWO = THREE.TOUCH.DOLLY_ROTATE;
+        const controls = Graph.controls();
+        if (trust_graph_route) controls.staticMoving = true;
+        else controls.touches.TWO = THREE.TOUCH.DOLLY_ROTATE;
+        const rotateKey = trust_graph_route ? 'noRotate' : 'enableRotate';
+        const panKey = trust_graph_route ? 'noPan' : 'enablePan';
         drag_controls = new DragControls([], Graph.camera(), Graph.renderer().domElement);
         drag_controls.addEventListener('dragstart', event => {
             const obj = event.object;
@@ -1822,11 +1825,10 @@ import { mergeGraphLinks, mergeGraphNodes } from './progressive-graph.js';
             while (graph_obj && !graph_obj.__data) graph_obj = graph_obj.parent;
             const node = graph_obj?.__data;
             if (!node) return;
-            const controls = Graph.controls();
             if (node === viewer_node) release_viewer_anchor();
-            active_node_drag = { obj, graph_obj, node, controls, fx: node.fx, fy: node.fy, fz: node.fz,
-                rotate: controls.enableRotate, pan: controls.enablePan };
-            controls.enableRotate = controls.enablePan = false;
+            active_node_drag = { obj, graph_obj, node, fx: node.fx, fy: node.fy, fz: node.fz,
+                rotate: controls[rotateKey], pan: controls[panKey] };
+            controls[rotateKey] = controls[panKey] = trust_graph_route;
             node.fx = node.x; node.fy = node.y; node.fz = node.z;
             obj.__dragStart = obj.position.clone();
             obj.__dragPrevious = obj.position.clone();
@@ -1857,17 +1859,17 @@ import { mergeGraphLinks, mergeGraphNodes } from './progressive-graph.js';
                 if (state[key] === undefined) delete node[key]; else node[key] = state[key];
             }
             delete state.obj.__dragStart; delete state.obj.__dragPrevious;
-            state.controls.enableRotate = state.rotate; state.controls.enablePan = state.pan;
+            controls[rotateKey] = state.rotate; controls[panKey] = state.pan;
             active_node_drag = null;
             Graph.d3ReheatSimulation();
         };
         drag_controls.addEventListener('dragend', finish_node_drag);
-        pointer_gate = bindGraphPointerGate(Graph.renderer().domElement, orbit, drag_controls, finish_node_drag);
+        pointer_gate = bindGraphPointerGate(Graph.renderer().domElement, controls, drag_controls, finish_node_drag);
         drag_objects_dirty = true;
         graph_mounted = true;
         render_lifecycle = bindRenderLifecycle(Graph, document);
         fit_graph_viewport();
-        if (mobile_trust_graph) orbit.addEventListener('change', () => {
+        if (mobile_trust_graph) controls.addEventListener('change', () => {
             refresh_mobile_labels();
             render_lifecycle.idle();
         });
