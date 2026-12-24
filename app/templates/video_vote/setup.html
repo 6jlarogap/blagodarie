@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Голосование по видео</title>
+  <style>
+    body {
+      margin: 0;
+      padding: max(24px, var(--tg-content-safe-area-inset-top, 0px)) 24px 24px;
+      font: 1rem/1.5 system-ui, sans-serif;
+      color: var(--tg-theme-text-color, #1d2730);
+      background: var(--tg-theme-bg-color, #fff);
+    }
+    main { max-width: 32rem; margin-inline: auto; }
+    button {
+      min-height: 48px;
+      margin: 0.25rem 0.25rem 0.25rem 0;
+      padding: 0.5rem 1rem;
+      font: inherit;
+      color: var(--tg-theme-button-text-color, #fff);
+      background: var(--tg-theme-button-color, #165995);
+      border: 0;
+      border-radius: 0.5rem;
+    }
+  </style>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+</head>
+<body>
+  <main>
+    <h1>Голосование по видео</h1>
+    <p id="status" role="status">Проверяем статус видео…</p>
+    <button id="retry" type="button" hidden>Проверить ещё раз</button>
+    <div id="modes" hidden>
+      <button type="button" value="live">Прямой эфир</button>
+      <button type="button" value="recording">Запись</button>
+    </div>
+  </main>
+  <script>
+    (() => {
+      const telegram = window.Telegram?.WebApp;
+      const status = document.getElementById("status");
+      const retry = document.getElementById("retry");
+      const modes = document.getElementById("modes");
+      telegram?.ready();
+      telegram?.expand();
+
+      if (!telegram?.initData) {
+        status.textContent = "Откройте пульт по кнопке в Telegram.";
+        return;
+      }
+
+      async function open(mode) {
+        status.textContent = mode ? "Открываем пульт…" : "Проверяем статус видео…";
+        retry.hidden = true;
+        modes.hidden = true;
+        try {
+          const response = await fetch(window.location.pathname, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "X-Telegram-Init-Data": telegram.initData,
+            },
+            body: JSON.stringify(mode ? { mode } : {}),
+            signal: AbortSignal.timeout?.(8000),
+          });
+          if (response.status === 401) {
+            status.textContent = "Откройте пульт заново по кнопке в Telegram.";
+            return;
+          }
+          if (!response.ok) throw new Error(response.status);
+          const result = await response.json();
+          if (result.public_id) {
+            window.location.replace("/api/video-vote/events/" + result.public_id + "/?share=1" + window.location.hash);
+            return;
+          }
+          if (result.status === "upcoming") {
+            status.textContent = "Эфир ещё не начался. Проверьте статус, когда начнётся трансляция.";
+          } else {
+            status.textContent = "Не удалось определить статус видео. Выберите режим голосования.";
+            modes.hidden = false;
+          }
+          retry.hidden = false;
+        } catch {
+          status.textContent = "Не удалось открыть пульт. Попробуйте ещё раз.";
+          retry.hidden = false;
+        }
+      }
+
+      retry.addEventListener("click", () => open());
+      modes.querySelectorAll("button").forEach((button) => {
+        button.addEventListener("click", () => open(button.value));
+      });
+      open();
+    })();
+  </script>
+</body>
+</html>

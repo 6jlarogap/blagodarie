@@ -4,6 +4,7 @@ from . import live_views, telegram_video_chat, views
 urlpatterns = [
     path('api/video-vote/telegram-chat/', telegram_video_chat.telegram_video_chat),
     path('api/video-vote/events/', live_views.create_event),
+    path('api/video-vote/setup/<uuid:launch_id>/<str:youtube_id>/', live_views.setup_youtube_event),
     path('api/video-vote/events/<uuid:public_id>/', live_views.live_app),
     path('api/video-vote/events/<uuid:public_id>/snapshot/', live_views.event_snapshot),
     path('api/video-vote/events/<uuid:public_id>/start/', live_views.start_event),

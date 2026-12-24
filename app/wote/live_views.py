@@ -3,6 +3,9 @@ import json
 import math
 import re
 import time
+from urllib.parse import urlencode
+from urllib.request import urlopen
+from uuid import NAMESPACE_URL, uuid5
 from functools import wraps
 
 from django.conf import settings
@@ -148,7 +151,70 @@ def create_event(request):
 
 @require_GET
 def live_app(request, public_id):
-    return render(request, "video_vote/index.html", {"public_id": public_id})
+    context = {"public_id": public_id}
+    username = getattr(settings, "TELEGRAM_BOT_USERNAME", None)
+    if request.GET.get("share") == "1" and username:
+        audience_url = f"https://t.me/{username}?startapp=v_{public_id.hex}"
+        context["share_url"] = "https://t.me/share/url?" + urlencode({"url": audience_url})
+    return render(request, "video_vote/index.html", context)
+
+
+def youtube_broadcast_status(youtube_id):
+    api_key = getattr(settings, "YOUTUBE_DATA_API_KEY", "")
+    if not api_key:
+        return None
+    query = urlencode({
+        "part": "snippet",
+        "id": youtube_id,
+        "fields": "items(snippet/liveBroadcastContent)",
+        "key": api_key,
+    })
+    try:
+        with urlopen(f"https://www.googleapis.com/youtube/v3/videos?{query}", timeout=3) as response:
+            data = json.loads(response.read(65536))
+        status = data["items"][0]["snippet"]["liveBroadcastContent"]
+    except (OSError, ValueError, KeyError, IndexError, TypeError):
+        return None
+    return status if status in ("live", "upcoming", "none") else None
+
+
+@csrf_exempt
+@never_cache
+@require_http_methods(["GET", "POST"])
+def setup_youtube_event(request, launch_id, youtube_id):
+    if re.fullmatch(r"[A-Za-z0-9_-]{11}", youtube_id) is None:
+        return error("invalid_youtube_id")
+    if request.method == "GET":
+        return render(request, "video_vote/setup.html")
+    telegram_id = telegram_user_id(request.headers.get("X-Telegram-Init-Data", ""))
+    if telegram_id is None:
+        return error("telegram_auth_required", 401)
+    try:
+        body = json.loads(request.body)
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return error("invalid_body")
+    if not isinstance(body, dict):
+        return error("invalid_body")
+    mode = body.get("mode")
+    if mode is not None and mode not in ("live", "recording"):
+        return error("invalid_mode")
+
+    public_id = uuid5(NAMESPACE_URL, f"video-vote:{telegram_id}:{launch_id}:{youtube_id}")
+    if not LiveVoteEvent.objects.filter(public_id=public_id).exists():
+        status = youtube_broadcast_status(youtube_id)
+        if status == "upcoming":
+            return JsonResponse({"status": "upcoming"})
+        if status is None and mode is None:
+            return JsonResponse({"status": "unavailable"})
+        LiveVoteEvent.objects.get_or_create(
+            public_id=public_id,
+            defaults={
+                "host_telegram_id": telegram_id,
+                "youtube_id": youtube_id,
+                "youtube_live": status == "live" or (status is None and mode == "live"),
+            },
+        )
+    return JsonResponse({"public_id": public_id})
 
 
 @event_endpoint

@@ -29,6 +29,9 @@
       <h2 id="host-title">Управление голосованием</h2>
       <button id="start" type="button" hidden>Начать голосование</button>
       <button id="close" type="button" hidden>Завершить голосование</button>
+      {% if share_url %}
+        <button id="share" type="button" value="{{ share_url }}">Поделиться ссылкой</button>
+      {% endif %}
       <form id="import" hidden>
         <label for="transcript-file">Расшифровка с отметками времени (JSON)</label>
         <input id="transcript-file" type="file" accept=".json,application/json" required>

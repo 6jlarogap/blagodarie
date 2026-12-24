@@ -684,6 +684,13 @@ class LocationRouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(pattern.search('offer'))
         self.assertIsNotNone(pattern.search('offer_multi'))
 
+    def test_video_vote_command_and_link_dispatch_remain_idle_only(self):
+        routes = {handler.__name__: filters for filters, handler in self.router.messages}
+        self.assertIn(("command", ("videovote",), {}), routes["cmd_video_vote"])
+        self.assertIn(("state", None), routes["cmd_video_vote"])
+        self.assertIn(("state", None), routes["message_to_bot"])
+        self.assertNotIn("video_vote_youtube_source", routes)
+
     async def test_global_interrupt_is_registered_before_state_handlers(self):
         names = [handler.__name__ for _, handler in self.router.messages]
         self.assertLess(names.index('cmd_personal_list'), names.index('message_to_bot'))

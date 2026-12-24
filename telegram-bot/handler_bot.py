@@ -375,39 +375,48 @@ async def cmd_meet(message: Message, state: FSMContext, profile=None):
         await message.reply(Misc.MSG_ERROR_API)
 
 
-@router.message(F.chat.type == ChatType.PRIVATE, StateFilter(None), Command("videovote"))
-async def cmd_video_vote(message: Message, state: FSMContext = None):
+def video_vote_youtube_source(url, *, allow_playlist=True):
     from urllib.parse import parse_qs, urlsplit
     import re
 
+    try:
+        link = urlsplit(url if '://' in url else f'https://{url}')
+    except ValueError:
+        return None, False
+    if link.scheme not in ('http', 'https'):
+        return None, False
+    query = parse_qs(link.query, keep_blank_values=True)
+    if not allow_playlist and 'list' in query:
+        return None, False
+    youtube_id = None
+    source_is_live = False
+    host = link.netloc.lower()
+    path = link.path.removesuffix('/')
+    if host == 'youtu.be':
+        youtube_id = path.removeprefix('/')
+    elif host in ('youtube.com', 'www.youtube.com', 'm.youtube.com'):
+        if path == '/watch':
+            values = query.get('v', [])
+            if len(values) == 1:
+                youtube_id = values[0]
+        else:
+            parts = path.split('/')
+            if len(parts) == 3 and parts[1] in ('shorts', 'embed', 'live'):
+                youtube_id = parts[2]
+                source_is_live = parts[1] == 'live'
+    if not youtube_id or not re.fullmatch(r'[A-Za-z0-9_-]{11}', youtube_id):
+        return None, False
+    return youtube_id, source_is_live
+
+
+@router.message(F.chat.type == ChatType.PRIVATE, StateFilter(None), Command("videovote"))
+async def cmd_video_vote(message: Message, state: FSMContext = None):
     payload = {'tg_token': settings.TOKEN, 'host_telegram_id': message.from_user.id}
     args = (getattr(message, 'text', None) or '').split()[1:]
     if args:
         mode = args.pop(0) if len(args) == 2 and args[0] in ('live', 'video') else None
-        youtube_id = None
-        source_is_live = False
-        if len(args) == 1:
-            url = args[0]
-            try:
-                link = urlsplit(url if '://' in url else f'https://{url}')
-            except ValueError:
-                link = None
-            if link and link.scheme in ('http', 'https'):
-                host = link.netloc.lower()
-                path = link.path.removesuffix('/')
-                if host == 'youtu.be':
-                    youtube_id = path.removeprefix('/')
-                elif host in ('youtube.com', 'www.youtube.com', 'm.youtube.com'):
-                    if path == '/watch':
-                        values = parse_qs(link.query, keep_blank_values=True).get('v', [])
-                        if len(values) == 1:
-                            youtube_id = values[0]
-                    else:
-                        parts = path.split('/')
-                        if len(parts) == 3 and parts[1] in ('shorts', 'embed', 'live'):
-                            youtube_id = parts[2]
-                            source_is_live = parts[1] == 'live'
-        if not youtube_id or not re.fullmatch(r'[A-Za-z0-9_-]{11}', youtube_id):
+        youtube_id, source_is_live = video_vote_youtube_source(args[0]) if len(args) == 1 else (None, False)
+        if not youtube_id:
             await message.answer('Укажите ссылку на YouTube. Для прямого эфира добавьте live перед ссылкой.')
             return
         payload.update(youtube_id=youtube_id, youtube_live=mode == 'live' or (mode is None and source_is_live))
@@ -1281,6 +1290,13 @@ async def message_to_bot(message: Message, state: FSMContext):
             'Дальнейшие действия будут Вам предложены\n'
         )
         return
+    if message.chat.type == 'private' and len(message_text.split()) == 1:
+        youtube_id, _ = video_vote_youtube_source(message_text.strip(), allow_playlist=False)
+        if youtube_id:
+            existing = Misc.get_youtube_id(message_text)
+            youtube_link = existing[1] if existing else f'https://youtu.be/{youtube_id}'
+            await answer_youtube_message(message, youtube_id, youtube_link, offer_controls=True)
+            return
     if m := Misc.get_youtube_id(message_text):
         youtube_id, youtube_link = m
         await answer_youtube_message(message, youtube_id, youtube_link)
@@ -1647,7 +1663,7 @@ async def process_new_org_ask(message: Message, state: FSMContext):
             )
     await state.clear()
 
-async def answer_youtube_message(message, youtube_id, youtube_link):
+async def answer_youtube_message(message, youtube_id, youtube_link, *, offer_controls=False):
     """
     На запрос авторизации на сайт голосования или в ответ на youtube ссылку в бот
     """
@@ -1668,6 +1684,15 @@ async def answer_youtube_message(message, youtube_id, youtube_link):
         redirect_path=f'{settings.MAP_HOST}/?videoid={youtube_id}&source=yt',
     )
     buttons = [ [inline_btn_redirect], [inline_btn_scheme, inline_btn_map] ]
+    if offer_controls:
+        from uuid import uuid4
+        from aiogram.types.web_app_info import WebAppInfo
+
+        setup_url = f'{settings.API_HOST.rstrip("/")}/api/video-vote/setup/{uuid4()}/{youtube_id}/'
+        buttons.insert(0, [InlineKeyboardButton(
+            text='Открыть пульт',
+            web_app=WebAppInfo(url=setup_url),
+        )])
     await message.reply(
         reply,
         reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),

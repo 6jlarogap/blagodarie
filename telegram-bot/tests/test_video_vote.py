@@ -8,6 +8,58 @@ from bot_test_harness import import_fresh, install_dependency_stubs
 
 
 class VoteCardTests(unittest.IsolatedAsyncioTestCase):
+    async def test_youtube_reply_builds_a_webapp_button_and_preserves_old_buttons(self):
+        from bot_test_harness import FakeMessage
+
+        install_dependency_stubs(stub_common=False)
+        handler = import_fresh('handler_bot')
+        youtube_link = "https://youtu.be/YTCcR93y3d0"
+        message = FakeMessage(text=youtube_link)
+        with (
+            patch.object(handler.settings, "VOTE_URL", "https://vote.example", create=True),
+            patch.object(handler.settings, "GRAPH_HOST", "https://graph.example", create=True),
+            patch.object(handler.settings, "MAP_HOST", "https://map.example", create=True),
+            patch.object(handler.Misc, "make_login_url"),
+            patch.object(handler.Misc, "make_launch_button"),
+            patch.object(handler.Misc, "api_request", new_callable=AsyncMock) as api,
+        ):
+            await handler.answer_youtube_message(
+                message, "YTCcR93y3d0", youtube_link, offer_controls=True,
+            )
+            await handler.answer_youtube_message(message, "YTCcR93y3d0", youtube_link)
+        controls, legacy = (reply.reply_markup.inline_keyboard for reply in message.replies)
+        self.assertEqual(len(controls), len(legacy) + 1)
+        self.assertRegex(
+            controls[0][0].kwargs["web_app"]["url"],
+            r"^https://[^/]+/api/video-vote/setup/[0-9a-f-]{36}/YTCcR93y3d0/$",
+        )
+        api.assert_not_awaited()
+
+    async def test_idle_message_offers_controls_only_for_one_supported_video(self):
+        from bot_test_harness import FakeMessage, FakeState
+
+        install_dependency_stubs(stub_common=False)
+        handler = import_fresh('handler_bot')
+        youtube_link = "https://youtu.be/YTCcR93y3d0"
+        with (
+            patch.object(handler.Misc, "post_tg_user", new=AsyncMock(return_value=(200, {}))),
+            patch.object(handler.Misc, "get_youtube_id", return_value=("YTCcR93y3d0", youtube_link)),
+            patch.object(handler, "answer_youtube_message", new_callable=AsyncMock) as answer,
+        ):
+            for text, expected in (
+                (youtube_link, True),
+                ("https://youtube.com/live/YTCcR93y3d0", True),
+                ("https://youtube.com/watch?v=YTCcR93y3d0&list=Playlist", False),
+                ("https://youtube.com.evil.example/watch?v=YTCcR93y3d0", False),
+                (f"{youtube_link} {youtube_link}", False),
+            ):
+                with self.subTest(text=text):
+                    answer.reset_mock()
+                    message = FakeMessage(text=text)
+                    await handler.message_to_bot(message, FakeState())
+                    answer.assert_awaited_once()
+                    self.assertEqual(answer.await_args.kwargs.get("offer_controls", False), expected)
+
     async def test_private_card_shares_same_event_as_organizer_button(self):
         install_dependency_stubs(stub_common=False)
         handler = import_fresh('handler_bot')

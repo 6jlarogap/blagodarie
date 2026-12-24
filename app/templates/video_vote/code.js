@@ -406,6 +406,10 @@
     changeEvent(`votes/${Number(event.currentTarget.dataset.second)}/`, { method: "DELETE" }, "Голос отменён.");
   });
 
+  get("share")?.addEventListener("click", (event) => {
+    telegram.openTelegramLink(event.currentTarget.value);
+  });
+
   get("start").addEventListener("click", () => {
     changeEvent("start/", { method: "POST" }, "Голосование началось.");
   });
