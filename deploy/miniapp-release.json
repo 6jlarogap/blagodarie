@@ -1,0 +1,47 @@
+{
+  "sources": {
+    "app/users/models.py": "source/app/users/models.py",
+    "app/users/urls.py": "source/app/users/urls.py",
+    "app/users/evening.py": "source/app/users/evening.py",
+    "app/users/service_maps.py": "source/app/users/service_maps.py",
+    "app/users/migrations/0072_evening_point.py": "source/app/users/migrations/0072_evening_point.py",
+    "app/users/migrations/0073_group_offer_interest.py": "source/app/users/migrations/0073_group_offer_interest.py",
+    "telegram-bot/handler_group.py": "source/telegram-bot/handler_group.py",
+    "frontend/common/js/funcs.js": "static/frontend/common/js/funcs.js",
+    "frontend/rent_map/map-point-picker.js": "static/frontend/rent_map/map-point-picker.js",
+    "frontend/rent_map/dating.js": "static/frontend/rent_map/dating.js",
+    "frontend/rent_map/dating-game.js": "static/frontend/rent_map/dating-game.js",
+    "frontend/rent_map/dating.css": "static/frontend/rent_map/dating.css",
+    "frontend/rent_map/code.js": "static/frontend/rent_map/code.js",
+    "frontend/rent_map/style.css": "static/frontend/rent_map/style.css",
+    "frontend/rent_map/index.html": "static/frontend/rent_map/index.html",
+    "deploy/miniapp-entry.html": "static/frontend/map_npm/dist/index.html",
+    "telegram-bot/common.py": "source/telegram-bot/common.py"
+  },
+  "artifacts": {
+    "main/index.html": {
+      "sha256": "cc921ba7f24103f6432c76263e962dba6cd4598c4f0c0663a46778a3529a242b",
+      "target": "static/frontend/graph_npm/miniapp/index.html"
+    },
+    "main/assets/index-DNGhWqiR.js": {
+      "sha256": "4f04daed042b1440e948bc8a7854d91252b6751657223a1991cc2ba1e89da2ae",
+      "target": "static/frontend/graph_npm/miniapp/assets/index-DNGhWqiR.js"
+    },
+    "sphere/index.html": {
+      "sha256": "cbc93a57c4354e4eb1dd23a874f34dd5b925d3c5b0e09b6d9b57a299772afa7e",
+      "target": "static/frontend/rent_map/group-sphere/index.html"
+    },
+    "sphere/assets/index-DNGhWqiR.js": {
+      "sha256": "4f04daed042b1440e948bc8a7854d91252b6751657223a1991cc2ba1e89da2ae",
+      "target": "static/frontend/rent_map/group-sphere/assets/index-DNGhWqiR.js"
+    }
+  },
+  "wheels": {
+    "pycparser-3.12-py3-none-any.whl": "a076f3f489b39b43ed13563a1dafe42447445bec2e294154ec5c57fcdda4c85e",
+    "numpy-2.5.5-cp314-cp314-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl": "c48960d420e90cf305cb1fde0d4e6082cc90512cda87a9acf0b6e04e91cf4abe",
+    "flatbuffers-25.12.19-py2.py3-none-any.whl": "7634f50c427838bb021c2d66a3d1168e9d199b0607e6329399f04846d42e20b4",
+    "timezonefinder_data-4.2026.6-py3-none-any.whl": "35d6302b86e61693ff86c3aa2284da7126ec324df8c4254f6e910cf3e7e0e9e1",
+    "cffi-2.1.1-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.whl": "b0431303acaea1089ad4b3e9ce4e6518193def1118d4073ca848635ee4ea2e96",
+    "timezonefinder-9.2.0-cp312-abi3-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl": "3da2fbb3dffc40f75291fabb471acf12e3bd7e179c0f25fdd4a4b8d6810135a9"
+  }
+}

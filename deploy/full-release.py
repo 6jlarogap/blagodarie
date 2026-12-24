@@ -18,15 +18,24 @@ import tempfile
 ROOT = Path('/home/vdrzd/projects/blagodarie')
 RUNTIME = Path('/opt/doverabot/releases/migration-20261109-k')
 BACKUPS = Path('/var/backups/blagodarie-project-release')
-MINIAPP_HELPER = Path('/usr/local/libexec/blagodarie-miniapp-release.py')
+MINIAPP_HELPER = (
+    Path('/usr/local/libexec/blagodarie-miniapp-release.py')
+    if Path(__file__).name == 'blagodarie-full-release.py'
+    else Path(__file__).with_name('miniapp-release.py')
+)
 APP_PYTHON = '/var/lib/doverabot-restore/dependencies.8xbdMYko/venvs/app/bin/python'
 RELEASE_MIGRATIONS = {
     ('users', '0074_meetups'): '0073_group_offer_interest',
     ('users', '0075_meetup_optional_group'): '0074_meetups',
     ('users', '0076_meetup_event_management'): '0075_meetup_optional_group',
     ('users', '0077_meetup_suggestions_and_public_id'): '0076_meetup_event_management',
+    ('users', '0078_dating_evening'): '0077_meetup_suggestions_and_public_id',
+    ('users', '0079_dating_game'): '0078_dating_evening',
+    ('users', '0080_current_dating_invitation'): '0079_dating_game',
+    ('users', '0081_dating_invitation_view'): '0080_current_dating_invitation',
     ('wote', '0005_live_vote'): '0004_alter_video_source',
     ('wote', '0006_telegram_video_chat'): '0005_live_vote',
+    ('wote', '0007_youtube_video_vote'): '0006_telegram_video_chat',
 }
 PRIVATE_FILES = {
     'app/app/local_settings.py', 'telegram-bot/settings_local.py',
