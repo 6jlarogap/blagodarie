@@ -105,6 +105,22 @@ button:focus-visible, input:focus-visible, a:focus-visible {
 }
 
 button:disabled { opacity: 0.58; cursor: default; }
+#vote-notice {
+  width: min(32rem, calc(100% - 2rem));
+  max-height: calc(100% - 2rem);
+  padding: clamp(0.75rem, 4vw, 1.25rem);
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+  background: var(--panel);
+  color: var(--paper);
+  line-height: 1.45;
+}
+#vote-notice::backdrop { background: rgb(0 0 0 / 65%); }
+#vote-notice p { margin-block: 0.6rem; }
+.vote-notice-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.vote-notice-actions button { flex: 1 1 auto; }
+#vote-notice-confirm { border-color: var(--abstain); color: var(--abstain); }
 .choices { display: grid; grid-template-columns: 1fr 1fr minmax(7.5rem, 1.5fr); gap: 0.35rem; margin-top: 0.5rem; }
 .choices button { color: var(--vote-color); border-color: var(--vote-color); padding-inline: 0.25rem; }
 #mark { flex-wrap: wrap; margin-top: 0.5rem; }

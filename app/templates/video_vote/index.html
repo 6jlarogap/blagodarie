@@ -68,6 +68,16 @@
       <ol id="transcript-lines"></ol>
     </section>
   </main>
+  <dialog id="vote-notice" aria-labelledby="vote-notice-title" aria-describedby="vote-notice-account vote-notice-time vote-notice-choice">
+    <h2 id="vote-notice-title">Перед первым голосом</h2>
+    <p id="vote-notice-account">Продолжая, вы соглашаетесь на обработку голосов, отправленных с вашего аккаунта Telegram. Мы не проверяем, кто владеет аккаунтом или пользуется им в момент голосования.</p>
+    <p id="vote-notice-time">Голос сохраняется на секунде эфира, в которую сервер получает его после подтверждения. Это нужно для общего счёта и истории ваших голосов.</p>
+    <p id="vote-notice-choice"></p>
+    <div class="vote-notice-actions">
+      <button id="vote-notice-cancel" type="button" autofocus>Отмена</button>
+      <button id="vote-notice-confirm" type="button">Согласиться и проголосовать</button>
+    </div>
+  </dialog>
   {{ public_id|json_script:"event-id" }}
   <script>{% include "video_vote/code.js" %}</script>
 </body>
