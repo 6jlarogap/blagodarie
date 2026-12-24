@@ -1,6 +1,7 @@
 import hmac
 import json
 import math
+import re
 import time
 from functools import wraps
 
@@ -78,6 +79,8 @@ def snapshot(event, telegram_id, now):
         "scheduled_at": event.scheduled_at,
         "starts_at": event.starts_at,
         "ends_at": event.ends_at,
+        "youtube_id": event.youtube_id,
+        "youtube_live": event.youtube_live,
         "server_now": now,
         "status": event_status(event),
         "counts": live_counts(event),
@@ -127,7 +130,17 @@ def create_event(request):
     telegram_id = body.get("host_telegram_id")
     if type(telegram_id) is not int or not 0 < telegram_id < 2**63:
         return error("invalid_host")
-    event = LiveVoteEvent.objects.create(host_telegram_id=telegram_id)
+    youtube_id = body.get("youtube_id", "")
+    youtube_live = body.get("youtube_live", False)
+    if "youtube_id" in body and (
+        not isinstance(youtube_id, str) or re.fullmatch(r"[A-Za-z0-9_-]{11}", youtube_id) is None
+    ):
+        return error("invalid_youtube_id")
+    if type(youtube_live) is not bool or (youtube_live and not youtube_id):
+        return error("invalid_youtube_live")
+    event = LiveVoteEvent.objects.create(
+        host_telegram_id=telegram_id, youtube_id=youtube_id, youtube_live=youtube_live,
+    )
     response = snapshot(event, telegram_id, timezone.now())
     response.status_code = 201
     return response
@@ -175,16 +188,29 @@ def close_event(request, event, telegram_id, now):
 def cast_vote(request, event, telegram_id, now):
     if event.starts_at is None or event.ends_at is not None or now < event.starts_at:
         return error("event_not_live", 409)
-    choice = json_object(request).get("choice")
+    body = json_object(request)
+    choice = body.get("choice")
     if choice not in LiveVote.Choice.values:
         return error("invalid_choice")
-    second = int((now - event.starts_at).total_seconds())
+    position = body.get("position_seconds")
+    if "position_seconds" in body and (type(position) is not int or not 0 <= position <= 2**31 - 1):
+        return error("invalid_position_seconds")
+    if event.youtube_id and not event.youtube_live:
+        if position is None:
+            return error("position_seconds_required")
+        second = position
+    else:
+        second = int((now - event.starts_at).total_seconds())
+    if not event.youtube_id:
+        position = None
     vote, created = LiveVote.objects.get_or_create(
-        event=event, second=second, telegram_id=telegram_id, defaults={"choice": choice}
+        event=event, second=second, telegram_id=telegram_id,
+        defaults={"choice": choice, "position_seconds": position},
     )
-    if not created and vote.choice != choice:
+    if not created and (vote.choice != choice or vote.position_seconds != position):
         vote.choice = choice
-        vote.save(update_fields=["choice"])
+        vote.position_seconds = position
+        vote.save(update_fields=["choice", "position_seconds"])
         created = True
     if created:
         update_event(event, [], second)
@@ -196,7 +222,9 @@ def cast_vote(request, event, telegram_id, now):
 def cancel_vote(request, event, telegram_id, now, second):
     if event.starts_at is None or event.ends_at is not None:
         return error("event_not_live", 409)
-    if second > (now - event.starts_at).total_seconds():
+    if second > 2**31 - 1 or (
+        (not event.youtube_id or event.youtube_live) and second > (now - event.starts_at).total_seconds()
+    ):
         return error("invalid_second")
     deleted, _ = LiveVote.objects.filter(event=event, second=second, telegram_id=telegram_id).delete()
     if deleted:

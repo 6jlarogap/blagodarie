@@ -1,0 +1,137 @@
+import hashlib
+import hmac
+import json
+import time
+from datetime import timedelta
+from unittest.mock import patch
+from urllib.parse import urlencode
+
+from django.test import Client, TestCase, override_settings
+from django.utils import timezone
+
+from .live_models import LiveVote
+
+
+TOKEN = "video-vote-test-token"
+API = "/api/video-vote/events/"
+
+
+def init_data(user_id, token=TOKEN):
+    fields = {
+        "auth_date": str(int(time.time())),
+        "user": json.dumps({"id": user_id, "first_name": "Test"}),
+    }
+    data = "\n".join(f"{key}={value}" for key, value in sorted(fields.items()))
+    secret = hmac.new(b"WebAppData", token.encode(), hashlib.sha256).digest()
+    fields["hash"] = hmac.new(secret, data.encode(), hashlib.sha256).hexdigest()
+    return urlencode(fields)
+
+
+@override_settings(ROOT_URLCONF="wote.urls", TELEGRAM_BOT_TOKEN=TOKEN)
+class LiveVoteTests(TestCase):
+    def setUp(self):
+        self.client = Client(enforce_csrf_checks=True)
+        self.host = {"HTTP_X_TELEGRAM_INIT_DATA": init_data(11)}
+        self.viewer = {"HTTP_X_TELEGRAM_INIT_DATA": init_data(12)}
+        self.start = timezone.now()
+        self.assertEqual(self.post(API, {"host_telegram_id": 11}).status_code, 401)
+        result = self.post(API, {"host_telegram_id": 11, "tg_token": TOKEN})
+        self.assertEqual(result.status_code, 201)
+        self.event = API + result.json()["public_id"] + "/"
+
+    def post(self, url, body, **headers):
+        return self.client.post(url, body, content_type="application/json", **headers)
+
+    def test_vote_replacement_cancellation_and_private_recovery(self):
+        self.assertEqual(self.post(self.event + "start/", {}, **self.viewer).status_code, 403)
+        self.assertEqual(self.post(self.event + "votes/", {"choice": "yes"}, **self.viewer).status_code, 409)
+        with patch("wote.live_views.timezone.now", return_value=self.start):
+            self.assertEqual(self.post(self.event + "start/", {}, **self.host).status_code, 200)
+        with patch("wote.live_views.timezone.now", return_value=self.start + timedelta(seconds=2.2)):
+            self.assertEqual(self.post(self.event + "votes/", {"choice": 1}, **self.viewer).status_code, 400)
+            self.post(self.event + "votes/", {"choice": "yes", "second": 123}, **self.viewer)
+            self.post(self.event + "votes/", {"choice": "unclear"}, **self.viewer)
+            host = self.post(self.event + "votes/", {"choice": "yes"}, **self.host).json()
+            unchanged = self.post(self.event + "votes/", {"choice": "yes"}, **self.host).json()
+        self.assertEqual(unchanged["revision"], host["revision"])
+        self.assertEqual(host["marks"], [{"second": 2, "choice": "yes"}])
+        self.assertEqual(host["counts"], [{"second": 2, "yes": 1, "no": 0, "unclear": 1}])
+        with patch("wote.live_views.timezone.now", return_value=self.start + timedelta(seconds=7)):
+            viewer = self.client.delete(self.event + "votes/2/", **self.viewer).json()
+        self.assertEqual(viewer["marks"], [])
+        self.assertEqual(viewer["counts"], [{"second": 2, "yes": 1, "no": 0, "unclear": 0}])
+        self.assertGreater(viewer["revision"], host["revision"])
+        self.assertEqual(LiveVote.objects.count(), 1)
+        self.assertEqual(self.client.get(self.event + "snapshot/", **self.host).json()["marks"], host["marks"])
+
+    def test_transcript_requires_closed_event_and_host(self):
+        self.assertEqual(
+            self.client.get(self.event + "snapshot/", HTTP_X_TELEGRAM_INIT_DATA=init_data(11, "bad")).status_code,
+            401,
+        )
+        self.post(self.event + "start/", {}, **self.host)
+        transcript = {"recording_offset_seconds": -1.5, "segments": [{"start": 2, "end": 3, "text": "Test"}]}
+        self.assertEqual(self.post(self.event + "transcript/", transcript, **self.host).status_code, 409)
+        self.post(self.event + "close/", {}, **self.host)
+        self.assertEqual(self.post(self.event + "votes/", {"choice": "yes"}, **self.host).status_code, 409)
+        self.assertEqual(self.post(self.event + "transcript/", transcript, **self.viewer).status_code, 403)
+        result = self.post(self.event + "transcript/", transcript, **self.host).json()
+        self.assertEqual(result["recording_offset_seconds"], -1.5)
+        self.assertEqual(result["transcript"], transcript["segments"])
+        self.assertEqual(self.client.get(self.event + "snapshot/", **self.viewer).json()["transcript"], [])
+
+    def test_youtube_event_metadata_validation(self):
+        service = {"tg_token": TOKEN, "host_telegram_id": 11}
+        for fields in (
+            {"youtube_id": ""}, {"youtube_id": "abcdefghijé"}, {"youtube_id": "abcdefghijkx"},
+            {"youtube_id": 123}, {"youtube_live": True},
+            {"youtube_id": "abc_def-123", "youtube_live": "true"},
+        ):
+            with self.subTest(fields=fields):
+                self.assertEqual(self.post(API, {**service, **fields}).status_code, 400)
+        snapshot = self.client.get(self.event + "snapshot/", **self.viewer).json()
+        self.assertEqual((snapshot["youtube_id"], snapshot["youtube_live"]), ("", False))
+
+    def test_recording_votes_follow_seek_and_can_be_undone(self):
+        created = self.post(API, {"tg_token": TOKEN, "host_telegram_id": 11, "youtube_id": "abc_def-123"})
+        self.assertEqual(created.status_code, 201)
+        event = API + created.json()["public_id"] + "/"
+        with patch("wote.live_views.timezone.now", return_value=self.start):
+            self.assertEqual(self.post(event + "start/", {}, **self.host).status_code, 200)
+            self.assertEqual(self.post(event + "votes/", {"choice": "yes"}).status_code, 401)
+            for position in (None, True, -1, 0.5, "1", 2**31):
+                with self.subTest(position=position):
+                    body = {"choice": "yes", "position_seconds": position}
+                    self.assertEqual(self.post(event + "votes/", body, **self.viewer).status_code, 400)
+            self.assertEqual(self.post(event + "votes/", {"choice": "yes"}, **self.viewer).status_code, 400)
+            for position, choice in ((2**31 - 1, "yes"), (0, "unclear"), (2**31 - 1, "no")):
+                vote = self.post(event + "votes/", {"choice": choice, "position_seconds": position}, **self.viewer)
+                self.assertEqual(vote.status_code, 200)
+            self.assertEqual(vote.json()["marks"], [
+                {"second": 0, "choice": "unclear"}, {"second": 2**31 - 1, "choice": "no"},
+            ])
+            host = self.client.get(event + "snapshot/", **self.host).json()
+            self.assertEqual((host["youtube_id"], host["youtube_live"], host["marks"]), ("abc_def-123", False, []))
+            undone = self.client.delete(event + f"votes/{2**31 - 1}/", **self.viewer)
+        self.assertEqual(undone.status_code, 200)
+        self.assertEqual(undone.json()["marks"], [{"second": 0, "choice": "unclear"}])
+        self.assertEqual(LiveVote.objects.get().position_seconds, 0)
+
+    def test_youtube_live_votes_use_receipt_time_and_keep_known_position_private(self):
+        created = self.post(API, {
+            "tg_token": TOKEN, "host_telegram_id": 11, "youtube_id": "abc_def-123", "youtube_live": True,
+        })
+        self.assertEqual(created.status_code, 201)
+        event = API + created.json()["public_id"] + "/"
+        with patch("wote.live_views.timezone.now", return_value=self.start):
+            self.assertEqual(self.post(event + "start/", {}, **self.host).status_code, 200)
+        with patch("wote.live_views.timezone.now", return_value=self.start + timedelta(seconds=42.2)):
+            body = {"choice": "yes", "position_seconds": 17}
+            known = self.post(event + "votes/", body, **self.viewer)
+            self.assertEqual(known.status_code, 200)
+            self.assertTrue(known.json()["youtube_live"])
+            self.assertEqual(known.json()["marks"], [{"second": 42, "choice": "yes"}])
+            self.assertEqual(self.post(event + "votes/", {"choice": "no"}, **self.host).status_code, 200)
+        self.assertEqual(list(LiveVote.objects.order_by("telegram_id").values_list("second", "position_seconds")), [
+            (42, None), (42, 17),
+        ])

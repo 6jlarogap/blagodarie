@@ -54,6 +54,20 @@ section {
 
 output, time, .bar-count { font-variant-numeric: tabular-nums; }
 output { color: var(--abstain); font-size: 1.15rem; }
+#video-frame iframe {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  min-height: 200px;
+  border: 0;
+}
+#video-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 48px;
+  color: var(--paper);
+}
+
 ol { list-style: none; margin: 0; padding: 0; }
 
 #chart {

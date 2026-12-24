@@ -377,9 +377,43 @@ async def cmd_meet(message: Message, state: FSMContext, profile=None):
 
 @router.message(F.chat.type == ChatType.PRIVATE, StateFilter(None), Command("videovote"))
 async def cmd_video_vote(message: Message, state: FSMContext = None):
+    from urllib.parse import parse_qs, urlsplit
+    import re
+
+    payload = {'tg_token': settings.TOKEN, 'host_telegram_id': message.from_user.id}
+    args = (getattr(message, 'text', None) or '').split()[1:]
+    if args:
+        mode = args.pop(0) if len(args) == 2 and args[0] in ('live', 'video') else None
+        youtube_id = None
+        source_is_live = False
+        if len(args) == 1:
+            url = args[0]
+            try:
+                link = urlsplit(url if '://' in url else f'https://{url}')
+            except ValueError:
+                link = None
+            if link and link.scheme in ('http', 'https'):
+                host = link.netloc.lower()
+                path = link.path.removesuffix('/')
+                if host == 'youtu.be':
+                    youtube_id = path.removeprefix('/')
+                elif host in ('youtube.com', 'www.youtube.com', 'm.youtube.com'):
+                    if path == '/watch':
+                        values = parse_qs(link.query, keep_blank_values=True).get('v', [])
+                        if len(values) == 1:
+                            youtube_id = values[0]
+                    else:
+                        parts = path.split('/')
+                        if len(parts) == 3 and parts[1] in ('shorts', 'embed', 'live'):
+                            youtube_id = parts[2]
+                            source_is_live = parts[1] == 'live'
+        if not youtube_id or not re.fullmatch(r'[A-Za-z0-9_-]{11}', youtube_id):
+            await message.answer('Укажите ссылку на YouTube. Для прямого эфира добавьте live перед ссылкой.')
+            return
+        payload.update(youtube_id=youtube_id, youtube_live=mode == 'live' or (mode is None and source_is_live))
     status, event = await Misc.api_request(
         path='/api/video-vote/events/', method='post',
-        json={'tg_token': settings.TOKEN, 'host_telegram_id': message.from_user.id},
+        json=payload,
     )
     if status not in (200, 201) or not isinstance(event, dict):
         await message.answer(Misc.MSG_ERROR_API)

@@ -14,7 +14,9 @@ class Element extends EventTarget {
 
     setAttribute() {}
     toggleAttribute() {}
-    append() {}
+    children = [];
+    append(...children) { this.children.push(...children); }
+    replaceChildren(...children) { this.children = children; }
     showModal() { this.open = true; }
     close() {
         this.open = false;
@@ -23,8 +25,10 @@ class Element extends EventTarget {
     click() { this.dispatchEvent(new Event("click")); }
 }
 
-function launch(initData) {
-    const elements = new Map([...html.matchAll(/\bid="([^"]+)"/g)].map(([, id]) => [id, new Element()]));
+function launch(initData, { videoId, live = false, position, preload = true } = {}) {
+    const elements = new Map([...html.matchAll(/<[^<>]+\bid="([^"]+)"[^<>]*>/g)].map(([tag, id]) => [
+        id, Object.assign(new Element(), { hidden: tag.includes(" hidden") }),
+    ]));
     const get = (id) => elements.get(id);
     elements.set("event-id", { textContent: '"event-id"' });
     const buttons = Object.fromEntries([...html.matchAll(/data-choice="([^"]+)"/g)].map(([, choice]) => {
@@ -42,15 +46,34 @@ function launch(initData) {
         revision: 1,
         counts: [],
         marks: [],
+        youtube_id: videoId,
+        youtube_live: live,
     };
     const document = Object.assign(new EventTarget(), {
+        head: new Element(),
         getElementById: get,
         createElement: () => new Element(),
         hidden: true,
     });
+    let events;
+    let tick;
+    function Player(_iframe, options) {
+        events = options.events;
+        this.getCurrentTime = () => {
+            if (position instanceof Error) throw position;
+            return position;
+        };
+    }
+    const window = {
+        location: { origin: "https://example.test" },
+        Telegram: { WebApp: { initData, ready() {}, expand() {} } },
+        YT: preload ? { Player } : undefined,
+    };
     vm.runInNewContext(script, {
         AbortSignal,
         URL,
+        URLSearchParams,
+        clearTimeout() {},
         WebSocket: EventTarget,
         document,
         fetch: async (route, options) => {
@@ -63,14 +86,21 @@ function launch(initData) {
             return { ok: true, json: async () => ({ ...snapshot }) };
         },
         performance,
-        setInterval() {},
+        setInterval(callback) { tick = callback; },
         setTimeout() {},
-        window: {
-            location: { origin: "https://example.test" },
-            Telegram: { WebApp: { initData, ready() {}, expand() {} } },
-        },
+        window,
     });
-    return { get, buttons, writes, snapshot, document };
+    return {
+        get, buttons, writes, snapshot, document,
+        ready() { events.onReady(); },
+        fail(code) { events.onError({ data: code }); },
+        seek(next) {
+            position = next;
+            document.hidden = false;
+            tick();
+            document.hidden = true;
+        },
+    };
 }
 
 const settle = () => new Promise(setImmediate);
@@ -129,7 +159,11 @@ async function checkNotice() {
     assert.match(fresh.get("vote-status").textContent, /недоступно/);
 }
 
-checkNotice().catch((error) => {
-    console.error(error);
-    process.exitCode = 1;
-});
+if (require.main === module) {
+    checkNotice().catch((error) => {
+        console.error(error);
+        process.exitCode = 1;
+    });
+}
+
+module.exports = { launch, settle };

@@ -26,6 +26,12 @@
   let latestMark;
   let historySecond = null;
   let renderedSecond;
+  let renderedPosition;
+  let player;
+  let playerReady = false;
+  let playerDeadline;
+  let showPlayerUnavailable;
+  let latestRecordedVote = 0;
   let refreshing = false;
   let refreshRequested = false;
   let pendingVote = false;
@@ -45,6 +51,83 @@
     const now = Date.parse(snapshot.server_now) + performance.now() - asOf;
     const end = snapshot.ends_at ? Math.min(now, Date.parse(snapshot.ends_at)) : now;
     return Math.max(0, Math.floor((end - Date.parse(snapshot.starts_at)) / 1000));
+  }
+
+  function isRecording() {
+    return Boolean(snapshot?.youtube_id && !snapshot.youtube_live);
+  }
+
+  function videoPosition() {
+    if (!playerReady) return undefined;
+    let time;
+    try {
+      time = player.getCurrentTime();
+    } catch {
+      showPlayerUnavailable(false);
+      return undefined;
+    }
+    return Number.isFinite(time) && time >= 0 && Math.floor(time) <= 2147483647
+      ? Math.floor(time)
+      : undefined;
+  }
+
+  function showVideo(videoId) {
+    const warning = get("video-warning");
+    const frame = get("video-frame");
+    get("video-link").href = `https://www.youtube.com/watch?v=${videoId}`;
+    get("video").hidden = false;
+
+    function unavailable(redraw = true) {
+      if (!warning.hidden) return;
+      clearTimeout(playerDeadline);
+      playerReady = false;
+      frame.replaceChildren();
+      warning.hidden = false;
+      warning.textContent = isRecording()
+        ? "Встроенное видео недоступно. Для голосования по записи нужна позиция во встроенном плеере."
+        : "Встроенное видео недоступно. Голосование продолжается по времени сервера.";
+      if (redraw) draw(true);
+    }
+    showPlayerUnavailable = unavailable;
+
+    function createPlayer() {
+      if (!warning.hidden) return;
+      const embed = new URL(`https://www.youtube.com/embed/${videoId}`);
+      embed.search = new URLSearchParams({ enablejsapi: "1", playsinline: "1", origin: window.location.origin });
+      const iframe = document.createElement("iframe");
+      iframe.id = "video-player";
+      iframe.title = "Плеер YouTube";
+      iframe.referrerPolicy = "strict-origin-when-cross-origin";
+      iframe.allowFullscreen = true;
+      iframe.src = embed.href;
+      frame.append(iframe);
+      try {
+        player = new window.YT.Player(iframe, {
+          events: {
+            onReady() {
+              if (!warning.hidden) return;
+              clearTimeout(playerDeadline);
+              playerReady = true;
+              draw(true);
+            },
+            onError: unavailable,
+          },
+        });
+      } catch {
+        unavailable();
+      }
+    }
+
+    playerDeadline = setTimeout(unavailable, 10000);
+    if (window.YT?.Player) {
+      createPlayer();
+    } else {
+      window.onYouTubeIframeAPIReady = createPlayer;
+      const script = document.createElement("script");
+      script.src = "https://www.youtube.com/iframe_api";
+      script.addEventListener("error", unavailable, { once: true });
+      document.head.append(script);
+    }
   }
 
   for (let i = 0; i < windowSize; i += 1) {
@@ -122,22 +205,27 @@
   }
 
   function draw(force = false) {
-    const second = elapsedSecond();
-    if (!force && second === renderedSecond) return;
+    const recording = isRecording();
+    const position = recording ? videoPosition() : undefined;
+    const second = recording ? position ?? 0 : elapsedSecond();
+    if (!force && second === renderedSecond && position === renderedPosition) return;
     renderedSecond = second;
-    const end = historySecond === null ? second : Math.min(Math.max(windowSize - 1, historySecond), second);
+    renderedPosition = position;
+    const latestSecond = recording ? Math.max(second, latestRecordedVote) : second;
+    const end = historySecond === null ? second : Math.min(Math.max(windowSize - 1, historySecond), latestSecond);
     const selected = historySecond ?? second;
-    get("clock").textContent = formatTime(selected);
+    const positionMissing = recording && position === undefined && historySecond === null;
+    get("clock").textContent = positionMissing ? "—" : formatTime(selected);
     get("chart-title").textContent = historySecond === null ? "Последние 10 секунд" : "История голосов";
-    history.max = String(second);
+    history.max = String(latestSecond);
     history.value = String(selected);
-    history.setAttribute("aria-valuetext", formatTime(selected));
-    history.disabled = second === 0;
+    history.setAttribute("aria-valuetext", get("clock").textContent);
+    history.disabled = latestSecond === 0;
     get("earlier").disabled = selected === 0;
-    get("later").disabled = selected === second;
+    get("later").disabled = selected === latestSecond;
     get("live").disabled = historySecond === null;
-    for (const button of voteButtons) button.disabled = pendingVote || accessDenied || snapshot?.status !== "live";
-    const markedSecond = historySecond ?? latestMark;
+    for (const button of voteButtons) button.disabled = !canVote(position);
+    const markedSecond = historySecond ?? (recording && marks.has(position) ? position : latestMark);
     const mark = marks.get(markedSecond);
     get("mark").hidden = !mark;
     get("mark-label").textContent = mark ? `${formatTime(markedSecond)} · ${labels[mark]}` : "";
@@ -148,16 +236,17 @@
     get("close").hidden = snapshot?.status !== "live";
     get("import").hidden = snapshot?.status !== "closed";
     for (const id of ["start", "close", "upload"]) get(id).disabled = pendingVote || accessDenied;
-    drawChart(end);
+    drawChart(positionMissing ? -1 : end);
     const bucket = counts.get(selected);
-    get("chart-detail").textContent = snapshot?.starts_at
+    get("chart-detail").textContent = snapshot?.starts_at && !positionMissing
       ? `${formatTime(selected)} · ${Object.entries(labels).map(([choice, label]) => `${label} ${bucket?.[choice] || 0}`).join(" · ")}`
       : "";
-    drawTranscript(selected);
+    if (positionMissing) get("transcript").hidden = true;
+    else drawTranscript(selected);
   }
 
   function browse(second) {
-    historySecond = Math.max(0, Math.min(second, elapsedSecond()));
+    historySecond = Math.max(0, Math.min(second, Number(history.max)));
     draw(true);
   }
 
@@ -192,11 +281,24 @@
       || (data.revision === snapshot.revision && Date.parse(data.server_now) < Date.parse(snapshot.server_now))
     )) return;
     lastSnapshotAt = performance.now();
+    const showPlayer = data.youtube_id && !snapshot?.youtube_id;
     snapshot = data;
     asOf = receivedAt;
     counts = new Map(data.counts.map(({ second, yes, no, unclear }) => [second, { yes, no, unclear }]));
     marks = new Map(data.marks.map(({ second, choice }) => [second, choice]));
     latestMark = data.marks.reduce((latest, mark) => Math.max(latest, mark.second), -1);
+    if (isRecording()) {
+      latestRecordedVote = data.counts.reduce((latest, bucket) => Math.max(latest, bucket.second), Math.max(0, latestMark));
+    }
+    if (showPlayer) {
+      if (isRecording()) {
+        get("live").textContent = "К видео";
+        get("vote-notice-time").textContent = "Голос сохраняется на секунде записи, выбранной при нажатии кнопки голосования.";
+      } else {
+        get("vote-notice-time").append(" Позиция видео также сохраняется, если плеер её сообщает.");
+      }
+      showVideo(data.youtube_id);
+    }
     notice.textContent = { pending: "Ожидаем начала голосования.", live: "", closed: "Голосование завершено." }[data.status];
     draw(true);
   }
@@ -255,27 +357,29 @@
   let voteNoticeAccepted = false;
   let choiceToConfirm = null;
 
-  function canVote() {
-    return !pendingVote && !accessDenied && snapshot?.status === "live";
+  function canVote(position) {
+    return !pendingVote && !accessDenied && snapshot?.status === "live" && (!isRecording() || position !== undefined);
   }
 
-  function castVote(choice) {
+  function castVote(choice, position_seconds) {
     changeEvent("votes/", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ choice }),
+      body: JSON.stringify({ choice, position_seconds }),
     }, "Голос принят.");
   }
 
   for (const button of voteButtons) {
     button.addEventListener("click", () => {
-      if (!canVote() || voteNotice.open) return;
+      const position = videoPosition();
+      if (!canVote(position) || voteNotice.open) return;
       const { choice } = button.dataset;
       if (voteNoticeAccepted) {
-        castVote(choice);
+        castVote(choice, position);
       } else {
-        choiceToConfirm = choice;
-        get("vote-notice-choice").textContent = `Ваш выбор — «${labels[choice]}».`;
+        choiceToConfirm = { choice, position };
+        const time = isRecording() ? ` · ${formatTime(position)}` : "";
+        get("vote-notice-choice").textContent = `Ваш выбор — «${labels[choice]}»${time}.`;
         voteNotice.showModal();
       }
     });
@@ -287,14 +391,15 @@
   });
   get("vote-notice-confirm").addEventListener("click", () => {
     if (!voteNotice.open) return;
-    const choice = choiceToConfirm;
+    const { choice, position } = choiceToConfirm;
     voteNotice.close();
-    if (!canVote()) {
+    const currentPosition = videoPosition();
+    if (!canVote(currentPosition)) {
       get("vote-status").textContent = "Голосование сейчас недоступно.";
       return;
     }
     voteNoticeAccepted = true;
-    castVote(choice);
+    castVote(choice, isRecording() ? position : currentPosition);
   });
 
   get("cancel").addEventListener("click", (event) => {

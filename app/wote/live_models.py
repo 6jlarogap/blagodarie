@@ -17,6 +17,8 @@ class LiveVoteEvent(models.Model):
     post_message_id = models.PositiveBigIntegerField(null=True)
     post_claim_token = models.UUIDField(null=True)
     post_claim_until = models.DateTimeField(null=True)
+    youtube_id = models.CharField(max_length=11, blank=True, default="")
+    youtube_live = models.BooleanField(default=False)
 
 
 class TelegramVideoChat(models.Model):
@@ -48,6 +50,7 @@ class LiveVote(models.Model):
     telegram_id = models.PositiveBigIntegerField()
     second = models.PositiveIntegerField()
     choice = models.CharField(max_length=7, choices=Choice.choices)
+    position_seconds = models.PositiveIntegerField(null=True)
 
     class Meta:
         constraints = [
