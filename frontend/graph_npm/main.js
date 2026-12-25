@@ -80,7 +80,7 @@ import { bindRenderLifecycle, capGraphFrameRate } from './render-lifecycle.js';
 import { applyGroupGraphAccessibility, isGroupGraphMessage } from './group-graph-message.js';
 import { createPhotoTextureCache, DEFAULT_NODE_SIZE, nodePhotoUrl, nodeSize } from './node-visual.js';
 import { createNetworkNodes, networkLinkColor, networkNodeRadius } from './network-visual.js';
-import { createSpaceLayout } from './space-layout.js';
+import { calculateNetworkLayout } from './network-layout.js';
 import { allTrustPathLinks } from './trust-path-button.js';
 import { clearServiceGraph as clearScopedServiceGraph, clearServiceSelection as clearScopedServiceSelection,
     createServiceParticipantsReader, hasServiceOfferParameter } from './service-participants.js';
@@ -549,7 +549,9 @@ import { mergeGraphLinks, mergeGraphNodes } from './progressive-graph.js';
         }
         api_get_parms += '&number=' + parm_q;
     } else {
-        window.location.assign(url_path() + '?f=0&q=' + paginate_users_count + (photos_off ? '&photos=off' : ''));
+        const layout = get_parm('layout');
+        const network_layout = photos_off && (layout === 'space' || layout === 'sphere') ? '&layout=' + layout : '';
+        window.location.assign(url_path() + '?f=0&q=' + paginate_users_count + (photos_off ? '&photos=off' : '') + network_layout);
         return;
     }
     const viewer_uuid = service_mode ? '' : auth_data && auth_data.user_uuid || get_parm('viewer_uuid') || '';
@@ -655,9 +657,9 @@ import { mergeGraphLinks, mergeGraphNodes } from './progressive-graph.js';
     }
 
     const network_view = full_graph_route && photos_off;
-    const space_layout = network_view && get_parm('layout') === 'space';
-    const trackball_controls = trust_graph_route || space_layout;
-    let update_space_layout;
+    const trackball_controls = trust_graph_route || network_view;
+    let network_layout = 'free';
+    let apply_network_layout;
     const network_nodes = network_view ? createNetworkNodes(THREE) : null;
     if (network_nodes) {
         window.addEventListener('pagehide', event => {
@@ -1180,6 +1182,14 @@ import { mergeGraphLinks, mergeGraphNodes } from './progressive-graph.js';
             render_lifecycle.resume();
         }
     }
+    function fit_network_sphere(radius) {
+        if (!radius) return;
+        const camera = Graph.camera();
+        const vertical = THREE.MathUtils.degToRad(camera.getEffectiveFOV() / 2);
+        const horizontal = Math.atan(Math.tan(vertical) * Graph.width() / Graph.height());
+        const distance = (radius + 20) / Math.sin(Math.min(vertical, horizontal));
+        Graph.cameraPosition(camera.position.clone().setLength(distance), { x: 0, y: 0, z: 0 }, 0);
+    }
     function syncGraphDragObjects(controls, nodes) {
         controls.objects = nodes.map(node => node.__threeObj).filter(Boolean);
     }
@@ -1239,7 +1249,6 @@ import { mergeGraphLinks, mergeGraphNodes } from './progressive-graph.js';
         if (!incremental && confirmed_links.length) data.links = mergeGraphLinks(confirmed_links, data.links || [], data.nodes);
         graphData = data;
         network_nodes?.update(graphData);
-        if (space_layout) update_space_layout = createSpaceLayout(graphData.nodes, graphData.links);
         Graph.graphData(graphData);
         drag_objects_dirty = true;
     };
@@ -1484,6 +1493,7 @@ import { mergeGraphLinks, mergeGraphNodes } from './progressive-graph.js';
                     }
                     if (confirmed && !confirmed_links.includes(confirmed)) confirmed_links.push(confirmed);
                 }
+                if (i_found === -1 && network_layout === 'space') apply_network_layout(network_layout, data.links);
                 set_graph_data(data, true);
                 graph_container.style.cursor = null;
             } else {
@@ -1925,15 +1935,17 @@ import { mergeGraphLinks, mergeGraphNodes } from './progressive-graph.js';
                 refresh_viewer_anchor();
             }, {passive: true});
         }
-        Graph.onEngineTick(() => {
-            update_space_layout?.();
+        const sync_drag_objects = () => {
             if (drag_objects_dirty) {
-                syncGraphDragObjects(drag_controls, Graph.graphData().nodes);
+                syncGraphDragObjects(drag_controls, network_layout === 'sphere' ? [] : Graph.graphData().nodes);
                 drag_objects_dirty = false;
             }
+        };
+        Graph.onEngineTick(() => {
+            sync_drag_objects();
             render_lifecycle.keepAlive();
         }).onEngineStop(() => {
-            update_space_layout?.();
+            if (network_view) sync_drag_objects();
             render_lifecycle.idle();
         });
         document.querySelector('#reset-view-button').addEventListener('click', () => {
@@ -1964,8 +1976,10 @@ import { mergeGraphLinks, mergeGraphNodes } from './progressive-graph.js';
             getAuth: () => check_auth(false), onData: apply_service_graph, onDenied: clear_service_graph,
         });
     }
-    mount_graph();
-    set_graph_data(data);
+    if (!network_view) {
+        mount_graph();
+        set_graph_data(data);
+    }
 
     function wait_graph_frame() {
         if (graph_load_controller.signal.aborted) return Promise.reject(new Error('Graph load aborted'));
@@ -1990,6 +2004,12 @@ import { mergeGraphLinks, mergeGraphNodes } from './progressive-graph.js';
 
     let node_batch_size = 32;
     async function append_graph_nodes(batch) {
+        if (network_view) {
+            data.nodes = mergeGraphNodes(data.nodes, batch, presentation_viewer);
+            graph_node_count = data.nodes.filter(node => !node.presentationOnly).length;
+            set_graph_loading(`Загружаем людей… ${graph_node_count}`);
+            return;
+        }
         for (let offset = 0; offset < batch.length;) {
             await wait_graph_frame();
             const started = performance.now();
@@ -2089,7 +2109,50 @@ import { mergeGraphLinks, mergeGraphNodes } from './progressive-graph.js';
             document.title = 'Голоса по видео: ' + data.title + ', благо Рода';
         }
 
-        if (parm_user_genesis_tree) {
+        if (network_view) {
+            data.links = mergeGraphLinks(data.links, snapshot_links, data.nodes);
+            const progress = document.querySelector('#graph-layout-progress');
+            set_graph_loading('Рассчитываем расположение…');
+            progress.hidden = false;
+            try {
+                apply_network_layout = await calculateNetworkLayout(data, wait_graph_frame, (value, max) => {
+                    progress.max = max;
+                    progress.value = value;
+                });
+                const layout_select = document.querySelector('#graph-layout-select');
+                const theme_select = document.querySelector('#graph-theme-select');
+                layout_select.value = ['space', 'sphere'].includes(get_parm('layout')) ? get_parm('layout') : 'free';
+                network_layout = layout_select.value;
+                const sphere_radius = apply_network_layout(network_layout, data.links);
+                mount_graph();
+                set_graph_data(data, true);
+                fit_network_sphere(sphere_radius);
+                layout_select.addEventListener('change', () => {
+                    if (active_node_drag) drag_controls.domElement.dispatchEvent(new PointerEvent('pointerleave'));
+                    network_layout = layout_select.value;
+                    fit_network_sphere(apply_network_layout(network_layout, data.links));
+                    drag_objects_dirty = true;
+                    render_lifecycle.resume();
+                    Graph.d3ReheatSimulation();
+                });
+                theme_select.addEventListener('change', () => {
+                    const dark = theme_select.value === 'dark';
+                    document.body.classList.toggle('graph-dark', dark);
+                    network_nodes.setDark(dark);
+                    const link_color = link => networkLinkColor(link, dark);
+                    Graph.backgroundColor(dark ? '#101826' : '#FFFFFF')
+                        .linkColor(link_color).linkDirectionalArrowColor(link_color);
+                    render_lifecycle.resume();
+                });
+                theme_select.value = 'light';
+                document.querySelector('#graph-display-options').hidden = false;
+            } catch (error) {
+                if (!graph_load_controller.signal.aborted) set_graph_loading(error.message || 'Не удалось рассчитать граф.', true);
+                return;
+            } finally {
+                progress.hidden = true;
+            }
+        } else if (parm_user_genesis_tree) {
             // if (!parm_up && !parm_down) {
                 // nodes_by_id[root_node.id].collapsed = true;
                 //  {
@@ -2113,8 +2176,8 @@ import { mergeGraphLinks, mergeGraphNodes } from './progressive-graph.js';
         update_trust_path_visibility();
         graph_loading_active = false;
         const reduced_motion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-        Graph.cooldownTicks(reduced_motion ? 0 : 60);
-        if (!reduced_motion) Graph.d3ReheatSimulation();
+        Graph.cooldownTicks(network_view || reduced_motion ? 0 : 60);
+        if (!network_view && !reduced_motion) Graph.d3ReheatSimulation();
         if (!(service_mode && service_denied)) hide_graph_loading();
     } else {
         set_graph_loading('Не удалось загрузить граф.', true);

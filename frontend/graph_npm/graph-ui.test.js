@@ -23,18 +23,21 @@ assert.match(html, /#graph-search\s*\{[^}]*width:\s*fit-content/);
 assert.match(html, /#graph-search-body\s*\{[^}]*width:\s*min\(260px/);
 assert.match(source, /graph_search_body\.addEventListener\('keydown'/);
 assert.match(source, /Graph = ForceGraph3D\(\{\s*controlType: trackball_controls \? 'trackball' : 'orbit'\s*\}\)/);
-const spaceLayoutExpression = source.match(/const space_layout = ([^;]+);/)[1];
 const trackballExpression = source.match(/const trackball_controls = ([^;]+);/)[1];
-const resolveSpaceLayout = new Function('network_view', 'get_parm', 'trust_graph_route',
-    `const space_layout = ${spaceLayoutExpression}; return [space_layout, ${trackballExpression}];`);
-const getLayout = query => name => new URLSearchParams(query).get(name);
-assert.deepEqual(resolveSpaceLayout(true, getLayout('layout=space'), false), [true, true]);
-assert.deepEqual(resolveSpaceLayout(false, getLayout('layout=space'), false), [false, false]);
-assert.deepEqual(resolveSpaceLayout(true, getLayout(''), false), [false, false]);
-assert.deepEqual(resolveSpaceLayout(false, getLayout(''), true), [false, true]);
+const useTrackball = new Function('network_view', 'trust_graph_route', `return ${trackballExpression};`);
+assert.equal(useTrackball(true, false), true);
+assert.equal(useTrackball(false, true), true);
+assert.equal(useTrackball(false, false), false);
+const layoutExpression = source.match(/layout_select\.value = ([^;]+);/)[1];
+const resolveLayout = new Function('get_parm', `return ${layoutExpression};`);
+assert.deepEqual(['', 'space', 'sphere', 'unknown'].map(layout => resolveLayout(() => layout)),
+    ['free', 'space', 'sphere', 'free']);
+assert.match(html, /id="graph-display-options" hidden/);
+assert.match(html, /id="graph-layout-progress" aria-labelledby="graph-loading-text" hidden/);
+assert.match(source, /await calculateNetworkLayout\([\s\S]*?apply_network_layout\(network_layout, data.links\);\s*mount_graph\(\);\s*set_graph_data\(data, true\);/);
+assert.match(source, /Graph\.cooldownTicks\(network_view \|\| reduced_motion \? 0 : 60\)/);
 assert.match(source, /if \(trackball_controls\) controls\.staticMoving = true;/);
-assert.match(source, /Graph\.onEngineTick\(\(\) => \{\s*update_space_layout\?\.\(\);/);
-assert.match(source, /\.onEngineStop\(\(\) => \{\s*update_space_layout\?\.\(\);\s*render_lifecycle\.idle\(\);/);
+assert.match(source, /\.onEngineStop\(\(\) => \{\s*if \(network_view\) sync_drag_objects\(\);\s*render_lifecycle\.idle\(\);/);
 const trustRouteExpression = source.match(/trust_graph_route = (parm_dover[^;]+);/)[1];
 const trustRoute = new Function('parm_dover', 'parm_rod', 'parm_withalone', 'parm_f', 'parm_q', `return ${trustRouteExpression};`);
 assert.equal(trustRoute('on', '', '', NaN, NaN), true);
@@ -91,6 +94,24 @@ assert.equal(depthNode.__labelObj, null);
 assert.equal(labelsCreated, 1, 'mobile overview skips label allocation even on redraw');
 const functionText = (name, next) => source.slice(source.indexOf(`    function ${name}()`), source.indexOf(`    function ${next}()`, source.indexOf(`    function ${name}()`))).trim();
 const extract = (startMarker, endMarker) => source.slice(source.indexOf(startMarker), source.indexOf(endMarker, source.indexOf(startMarker))).trim();
+{
+    const camera = new THREE.PerspectiveCamera(60);
+    camera.position.set(1, 2, 3);
+    let fitted;
+    const fit = compile(extract('    function fit_network_sphere(', '    function syncGraphDragObjects('), {
+        THREE, Graph: {
+            camera: () => camera,
+            width: () => 320,
+            height: () => 640,
+            cameraPosition(position, center, duration) { fitted = { position, center, duration }; },
+        },
+    });
+    fit(2000);
+    const horizontal = Math.atan(Math.tan(Math.PI / 6) / 2);
+    assert(fitted.position.length() * Math.sin(horizontal) >= 2000, 'a large sphere fits the portrait viewport');
+    assert.deepEqual(fitted.center, { x: 0, y: 0, z: 0 });
+    assert.equal(fitted.duration, 0);
+}
 const findLoadedNodes = new Function(`return (${extract('    function find_loaded_nodes(', '    function set_graph_search_highlight(')})`)();
 const setSearchHighlight = compile(extract('    function set_graph_search_highlight(', '    function clear_graph_search('), {
     mobile_trust_graph: false,
@@ -137,7 +158,12 @@ const setSearchHighlight = compile(extract('    function set_graph_search_highli
     }
     network.update({ nodes, links: [trustLink, kinshipLink, dualLink] });
     assert.deepEqual(objects.map(object => object.material.uniforms.fill.value.getHexString()),
-        ['64748b', '087f5b', '7134a6', '087f5b', '087f5b']);
+        ['168ad8', '087f5b', '7134a6', '087f5b', '087f5b']);
+    network.setDark(true);
+    assert.deepEqual(objects.map(object => object.material.uniforms.fill.value.getHexString()),
+        ['7addff', '43d9a3', 'bf92f3', '43d9a3', '43d9a3']);
+    assert.equal(networkLinkColor(kinshipLink, true), '#bf92f3');
+    network.setDark(false);
     assert.equal(objects[4].material, objects[1].material);
     for (const object of objects) {
         assert.equal(object.geometry, objects[0].geometry);
@@ -611,7 +637,7 @@ setSearchHighlight(staleNode, true);
 const dataEnv = { render_lifecycle: { resume() { resumed++; } }, active_node_drag: dragState, drag_controls: drag,
     controls: orbit, rotateKey: 'enableRotate', panKey: 'enablePan',
     data: { nodes: [], links: [] }, presentation_viewer: null, confirmed_links: [], mergeGraphNodes, mergeGraphLinks,
-    network_nodes: null, space_layout: false,
+    network_nodes: null,
     drag_objects_dirty: dirty, Graph: { graphData(data) { graphData = data; }, d3ReheatSimulation() { reheated++; } },
     graph_search_selected: staleNode, graph_search_results: [{ id: 88 }], graph_search_input: new UiElement(),
     graph_search_results_node: new UiElement(), graph_search_status: new UiElement(), graph_search_clear: new UiElement(),
@@ -651,8 +677,7 @@ assert.deepEqual(drag.objects, [nextNode.__threeObj], 'rendered roster replaces 
 let viewerGraphData;
 const viewerEnv = { data: { nodes: [{ id: 23 }], links: [] }, presentation_viewer: { id: 99, uuid: 'viewer' },
     mergeGraphNodes, mergeGraphLinks, confirmed_links: [], render_lifecycle: { resume() {} }, active_node_drag: null,
-    network_nodes: null,
-    space_layout: false, Graph: { graphData(value) { viewerGraphData = value; } } };
+    network_nodes: null, Graph: { graphData(value) { viewerGraphData = value; } } };
 compile(setText, viewerEnv)(viewerEnv.data, true);
 assert(viewerGraphData.nodes.some(node => node.id === 99), 'live graph inserts the presentation viewer when enabled');
 dataEnv.graph_search_selected = selectedNode;
@@ -673,16 +698,19 @@ assert.deepEqual(graphData.nodes, [], 'denial empties displayed graph');
 assert.equal(apiCalls, 0, 'empty/denial path makes no API calls');
 
 const operationText = extract('    async function make_trust_operation()', '    document.querySelector(".menu__close-wrap")');
-async function operationRace(operation, currentstate) {
+async function operationRace(operation, currentstate, network_layout = 'free') {
     const original = { id: 2, uuid: 'target-1' }, changed = { id: 3, uuid: 'target-2' };
     let finishRequest, updated;
     const operationData = { links: [], bot_username: '' };
+    let updatedLayout;
     const operationEnv = {
         service_mode: false, embedded_group: false, menu_wrapper: { classList: { remove() {} } },
         $: () => ({ val: () => operation }), trust_operations: { [operation]: { op: 1 } },
         auth_data: { user_id: 1, user_uuid: 'viewer', auth_token: 'token' }, node_current: original,
         data: operationData, confirmed_links: [], api_url: '', attitudes: { trust: 't' }, graph_container: { style: {} },
         api_request: () => new Promise(resolve => { finishRequest = resolve; }),
+        network_layout,
+        apply_network_layout(mode, links) { updatedLayout = { mode, links }; },
         set_graph_data(value, incremental) { updated = { value, incremental }; }, alert() {},
     };
     const run = compile(operationText, operationEnv)();
@@ -691,9 +719,10 @@ async function operationRace(operation, currentstate) {
     await run;
     assert.equal(operationData.links[0].target, original.id, 'late operation response stays attached to the selected node');
     assert.equal(updated.incremental, true, 'confirmed operation preserves active search and drag state');
+    assert.deepEqual(updatedLayout, network_layout === 'space' ? { mode: 'space', links: operationData.links } : undefined);
     return operationData.links[0];
 }
-const trusted = await operationRace('trust', { attitude: 't', thanks_count: 4 });
+const trusted = await operationRace('trust', { attitude: 't', thanks_count: 4 }, 'space');
 assert.equal(trusted.attitude, 't');
 const thanked = await operationRace('thank', { attitude: 'a', thanks_count: 5 });
 assert.equal(thanked.thanks_count, 5, 'thank overlay carries confirmed counter');

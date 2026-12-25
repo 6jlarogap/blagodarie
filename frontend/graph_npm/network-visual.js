@@ -2,7 +2,9 @@ const TRUST = 1;
 const KINSHIP = 2;
 const trustColor = '#087f5b';
 const kinshipColor = '#7134a6';
-const nodeColors = ['#64748b', trustColor, kinshipColor];
+const nodeColors = ['#168ad8', trustColor, kinshipColor, '#d97706'];
+const darkNodeColors = ['#7addff', '#43d9a3', '#bf92f3', '#fce588'];
+const highlightIndex = 3;
 
 export const networkNodeRadius = 4;
 
@@ -11,8 +13,9 @@ function linkMembership(link) {
     return link.attitude != null ? KINSHIP | TRUST : KINSHIP;
 }
 
-export function networkLinkColor(link) {
-    return linkMembership(link) & TRUST ? trustColor : kinshipColor;
+export function networkLinkColor(link, dark = false) {
+    const colors = dark ? darkNodeColors : nodeColors;
+    return colors[linkMembership(link) & TRUST ? TRUST : KINSHIP];
 }
 
 export function networkMembership(links = []) {
@@ -30,7 +33,7 @@ export function networkMembership(links = []) {
 export function createNetworkNodes(THREE) {
     const geometry = new THREE.SphereGeometry(networkNodeRadius, 12, 8);
     const outline = new THREE.Color('#172554');
-    const materials = [...nodeColors, '#d97706'].map(color => new THREE.ShaderMaterial({
+    const materials = nodeColors.map(color => new THREE.ShaderMaterial({
         uniforms: { fill: { value: new THREE.Color(color) }, outline: { value: outline } },
         vertexShader: `
             varying vec3 viewNormal;
@@ -59,12 +62,17 @@ export function createNetworkNodes(THREE) {
     let membership = new Map();
 
     function material(node) {
-        if (highlighted.has(node)) return materials[nodeColors.length];
+        if (highlighted.has(node)) return materials[highlightIndex];
         const mask = membership.get(node.id) || 0;
         return materials[mask & TRUST ? TRUST : mask];
     }
 
     return {
+        setDark(dark) {
+            outline.set(dark ? '#402757' : '#172554');
+            const colors = dark ? darkNodeColors : nodeColors;
+            materials.forEach((material, index) => material.uniforms.fill.value.set(colors[index]));
+        },
         draw(node) {
             const mesh = new THREE.Mesh(geometry, material(node));
             meshes.set(node, mesh);
