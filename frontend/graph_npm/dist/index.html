@@ -166,8 +166,7 @@
             z-index: 10;
             font: 600 14px/1 sans-serif;
         }
-        #graph-display-options select,
-        #graph-display-options label {
+        #graph-display-options select {
             min-height: 48px;
             padding: 0 8px;
             border: 1px solid #888;
@@ -176,15 +175,8 @@
             color: #222;
             font: inherit;
         }
-        #graph-display-options label {
-            display: inline-flex;
-            align-items: center;
-            gap: 4px;
-            vertical-align: middle;
-        }
         #graph-display-options select { vertical-align: middle; }
         .graph-dark #graph-display-options select,
-        .graph-dark #graph-display-options label,
         .graph-dark #reset-view-button,
         .graph-dark #show-trust-path-button,
         .graph-dark #graph-back-button,
@@ -200,7 +192,7 @@
         .graph-dark #graph-search-results button[aria-selected="true"],
         .graph-dark #graph-search-results button:hover { background: #3b4d69; }
     </style>
-  <script type="module" crossorigin src="/assets/index-BCBEDsr4.js"></script>
+  <script type="module" crossorigin src="/assets/index-By2_MJ9G.js"></script>
 </head>
 
 <body>
@@ -208,7 +200,6 @@
     <div id="service-offer-context" role="status" hidden></div>
     <div id="graph-loading" role="status" aria-live="polite"><span id="graph-loading-text">Загружаем людей…</span> <button id="graph-loading-retry" type="button" hidden>Повторить загрузку</button><progress id="graph-layout-progress" aria-labelledby="graph-loading-text" hidden></progress></div>
     <div id="graph-display-options" hidden>
-        <label><input id="graph-bright-arrows" type="checkbox"> Яркие стрелки</label>
         <select id="graph-theme-select" aria-label="Тема графа">
             <option value="light">Светлая</option>
             <option value="dark">Тёмная</option>
