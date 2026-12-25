@@ -549,9 +549,7 @@ import { mergeGraphLinks, mergeGraphNodes } from './progressive-graph.js';
         }
         api_get_parms += '&number=' + parm_q;
     } else {
-        const layout = get_parm('layout');
-        const network_layout = photos_off && (layout === 'space' || layout === 'sphere') ? '&layout=' + layout : '';
-        window.location.assign(url_path() + '?f=0&q=' + paginate_users_count + (photos_off ? '&photos=off' : '') + network_layout);
+        window.location.assign(url_path() + '?f=0&q=' + paginate_users_count + (photos_off ? '&photos=off' : ''));
         return;
     }
     const viewer_uuid = service_mode ? '' : auth_data && auth_data.user_uuid || get_parm('viewer_uuid') || '';
@@ -658,8 +656,6 @@ import { mergeGraphLinks, mergeGraphNodes } from './progressive-graph.js';
 
     const network_view = full_graph_route && photos_off;
     const trackball_controls = trust_graph_route || network_view;
-    let network_layout = 'free';
-    let apply_network_layout;
     const network_nodes = network_view ? createNetworkNodes(THREE) : null;
     if (network_nodes) {
         window.addEventListener('pagehide', event => {
@@ -1182,14 +1178,6 @@ import { mergeGraphLinks, mergeGraphNodes } from './progressive-graph.js';
             render_lifecycle.resume();
         }
     }
-    function fit_network_sphere(radius) {
-        if (!radius) return;
-        const camera = Graph.camera();
-        const vertical = THREE.MathUtils.degToRad(camera.getEffectiveFOV() / 2);
-        const horizontal = Math.atan(Math.tan(vertical) * Graph.width() / Graph.height());
-        const distance = (radius + 20) / Math.sin(Math.min(vertical, horizontal));
-        Graph.cameraPosition(camera.position.clone().setLength(distance), { x: 0, y: 0, z: 0 }, 0);
-    }
     function syncGraphDragObjects(controls, nodes) {
         controls.objects = nodes.map(node => node.__threeObj).filter(Boolean);
     }
@@ -1493,7 +1481,6 @@ import { mergeGraphLinks, mergeGraphNodes } from './progressive-graph.js';
                     }
                     if (confirmed && !confirmed_links.includes(confirmed)) confirmed_links.push(confirmed);
                 }
-                if (i_found === -1 && network_layout === 'space') apply_network_layout(network_layout, data.links);
                 set_graph_data(data, true);
                 graph_container.style.cursor = null;
             } else {
@@ -1937,7 +1924,7 @@ import { mergeGraphLinks, mergeGraphNodes } from './progressive-graph.js';
         }
         const sync_drag_objects = () => {
             if (drag_objects_dirty) {
-                syncGraphDragObjects(drag_controls, network_layout === 'sphere' ? [] : Graph.graphData().nodes);
+                syncGraphDragObjects(drag_controls, Graph.graphData().nodes);
                 drag_objects_dirty = false;
             }
         };
@@ -2115,36 +2102,35 @@ import { mergeGraphLinks, mergeGraphNodes } from './progressive-graph.js';
             set_graph_loading('Рассчитываем расположение…');
             progress.hidden = false;
             try {
-                apply_network_layout = await calculateNetworkLayout(data, wait_graph_frame, (value, max) => {
+                const apply_network_layout = await calculateNetworkLayout(data, wait_graph_frame, (value, max) => {
                     progress.max = max;
                     progress.value = value;
                 });
-                const layout_select = document.querySelector('#graph-layout-select');
                 const theme_select = document.querySelector('#graph-theme-select');
-                layout_select.value = ['space', 'sphere'].includes(get_parm('layout')) ? get_parm('layout') : 'free';
-                network_layout = layout_select.value;
-                const sphere_radius = apply_network_layout(network_layout, data.links);
+                const bright_arrows = document.querySelector('#graph-bright-arrows');
+                const brightness = { light: false, dark: true };
+                apply_network_layout();
                 mount_graph();
                 set_graph_data(data, true);
-                fit_network_sphere(sphere_radius);
-                layout_select.addEventListener('change', () => {
-                    if (active_node_drag) drag_controls.domElement.dispatchEvent(new PointerEvent('pointerleave'));
-                    network_layout = layout_select.value;
-                    fit_network_sphere(apply_network_layout(network_layout, data.links));
-                    drag_objects_dirty = true;
-                    render_lifecycle.resume();
-                    Graph.d3ReheatSimulation();
-                });
-                theme_select.addEventListener('change', () => {
+                function update_network_display() {
                     const dark = theme_select.value === 'dark';
+                    const bright = brightness[theme_select.value];
+                    bright_arrows.checked = bright;
                     document.body.classList.toggle('graph-dark', dark);
                     network_nodes.setDark(dark);
-                    const link_color = link => networkLinkColor(link, dark);
+                    const link_color = link => networkLinkColor(link, dark, bright);
                     Graph.backgroundColor(dark ? '#101826' : '#FFFFFF')
+                        .linkOpacity(bright ? 1 : 0.8)
                         .linkColor(link_color).linkDirectionalArrowColor(link_color);
                     render_lifecycle.resume();
+                }
+                theme_select.addEventListener('change', update_network_display);
+                bright_arrows.addEventListener('change', () => {
+                    brightness[theme_select.value] = bright_arrows.checked;
+                    update_network_display();
                 });
                 theme_select.value = 'light';
+                bright_arrows.checked = brightness.light;
                 document.querySelector('#graph-display-options').hidden = false;
             } catch (error) {
                 if (!graph_load_controller.signal.aborted) set_graph_loading(error.message || 'Не удалось рассчитать граф.', true);

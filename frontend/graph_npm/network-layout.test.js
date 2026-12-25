@@ -22,23 +22,16 @@ assert.equal(progress.at(-1), 60);
 assert.equal(frames, progress.length - 1);
 assert(progress.every((value, index) => !index || value > progress[index - 1]));
 
-applyLayout('free');
+applyLayout();
 const free = structuredClone(data);
 assert.equal(data.nodes[2].x, 10000, 'free layout preserves a fixed axis');
-applyLayout('space');
-assert(data.nodes[2].x <= Math.max(data.nodes[0].x, data.nodes[1].x) + 195);
-applyLayout('space', [...data.links, { source: 2, target: 3 }]);
-assert.equal(data.nodes[2].x, free.nodes[2].x, 'a new connection puts its node in the main group');
-const sphereRadius = applyLayout('sphere');
-const radii = data.nodes.map(({ x, y, z }) => Math.hypot(x, y, z));
-assert(radii.every(radius => Math.abs(radius - sphereRadius) < 1e-8));
-assert.equal(data.nodes[2].fx, data.nodes[2].x, 'a fixed axis follows the projection');
-applyLayout('free');
-assert.deepEqual(data, free, 'mode switches preserve graph membership and reproduce the free layout');
+assert.equal(data.nodes[2].fx, 10000);
+assert.equal(data.nodes[2].presentationOnly, true);
+assert.deepEqual(data.links, before.links);
 
 for (const nodes of [[], [{ id: 1 }]]) {
     const apply = await calculateNetworkLayout({ nodes, links: [] }, async () => {}, () => {});
-    apply('sphere');
+    apply();
     assert(nodes.every(({ x, y, z }) => Number.isFinite(Math.hypot(x, y, z))));
 }
 
