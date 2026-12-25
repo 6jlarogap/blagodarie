@@ -79,6 +79,7 @@ import { DragControls } from 'three/examples/jsm/controls/DragControls.js';
 import { bindRenderLifecycle, capGraphFrameRate } from './render-lifecycle.js';
 import { applyGroupGraphAccessibility, isGroupGraphMessage } from './group-graph-message.js';
 import { createPhotoTextureCache, DEFAULT_NODE_SIZE, nodePhotoUrl, nodeSize } from './node-visual.js';
+import { createNetworkNodes, networkLinkColor, networkNodeRadius } from './network-visual.js';
 import { allTrustPathLinks } from './trust-path-button.js';
 import { clearServiceGraph as clearScopedServiceGraph, clearServiceSelection as clearScopedServiceSelection,
     createServiceParticipantsReader, hasServiceOfferParameter } from './service-participants.js';
@@ -370,6 +371,8 @@ import { mergeGraphLinks, mergeGraphNodes } from './progressive-graph.js';
     let parm_dover=get_parm('dover') || '';;
     let parm_withalone = get_parm('withalone') || '';
     let trust_graph_route = false;
+    let full_graph_route = false;
+    const photos_off = get_parm('photos') === 'off';
 
     const parm_user_genesis_name = 'user_genesis_tree';
     let parm_user_genesis_tree = get_parm(parm_user_genesis_name);
@@ -506,7 +509,8 @@ import { mergeGraphLinks, mergeGraphNodes } from './progressive-graph.js';
             api_get_parms += '&to=' + parm_to;
         }
         parm_rod = ''; parm_dover = '';
-    } else if (parm_rod || parm_dover) {
+    } else if (parm_rod || parm_dover || (photos_off && parm_withalone)) {
+        full_graph_route = true;
         trust_graph_route = parm_dover === 'on' && !parm_rod && !parm_withalone && isNaN(parm_f) && isNaN(parm_q);
         api_get_parms =
             '/api/profile_genesis/all?fmt=3d-force-graph' +
@@ -522,6 +526,7 @@ import { mergeGraphLinks, mergeGraphNodes } from './progressive-graph.js';
             api_get_parms += '&number=' + parm_q;
         }
     } else if (!isNaN(parm_f) || !isNaN(parm_q)) {
+        full_graph_route = true;
         parm_rod = 'on';
         parm_dover = 'on';
         parm_withalone = 'on';
@@ -543,7 +548,7 @@ import { mergeGraphLinks, mergeGraphNodes } from './progressive-graph.js';
         }
         api_get_parms += '&number=' + parm_q;
     } else {
-        window.location.assign(url_path() + '?f=0&q=' + paginate_users_count);
+        window.location.assign(url_path() + '?f=0&q=' + paginate_users_count + (photos_off ? '&photos=off' : ''));
         return;
     }
     const viewer_uuid = service_mode ? '' : auth_data && auth_data.user_uuid || get_parm('viewer_uuid') || '';
@@ -648,7 +653,15 @@ import { mergeGraphLinks, mergeGraphNodes } from './progressive-graph.js';
         }
     }
 
-    const neutral_node_texture = (() => {
+    const network_view = full_graph_route && photos_off;
+    const network_nodes = network_view ? createNetworkNodes(THREE) : null;
+    if (network_nodes) {
+        window.addEventListener('pagehide', event => {
+            if (!event.persisted) network_nodes.dispose();
+        });
+    }
+
+    const neutral_node_texture = network_view ? null : (() => {
         const canvas = document.createElement('canvas');
         canvas.width = 64;
         canvas.height = 64;
@@ -663,8 +676,7 @@ import { mergeGraphLinks, mergeGraphNodes } from './progressive-graph.js';
         return new THREE.CanvasTexture(canvas);
     })();
 
-    const load_node_photos = !trust_graph_route || get_parm('photos') !== 'off';
-    const mobile_trust_graph = trust_graph_route && window.matchMedia('(pointer: coarse)').matches;
+    const mobile_trust_graph = !network_view && trust_graph_route && window.matchMedia('(pointer: coarse)').matches;
     const load_mobile_photo = mobile_trust_graph ? createPhotoTextureCache(new THREE.TextureLoader()) : null;
     const node_label_height = 0.2;
     let mobile_labels_visible = false;
@@ -700,6 +712,7 @@ import { mergeGraphLinks, mergeGraphNodes } from './progressive-graph.js';
     }
 
     function node_draw(node) {
+        if (network_nodes) return network_nodes.draw(node);
         const photo_texture = node.__photoTexture || neutral_node_texture;
         const material = new THREE.SpriteMaterial({
             color: '#ffffff',
@@ -709,7 +722,7 @@ import { mergeGraphLinks, mergeGraphNodes } from './progressive-graph.js';
         sprite.renderOrder = 11;
         const size = nodeSize(node, data && data.root_node);
         sprite.scale.set(size, size);
-        if (load_node_photos && !node.__photoTexture && !node.__photoFailed) {
+        if (!node.__photoTexture && !node.__photoFailed) {
             const url = nodePhotoUrl(node);
             const show_photo = texture => refresh_node_photo(node, material, texture);
             const keep_fallback = () => refresh_node_photo(node, material);
@@ -882,7 +895,7 @@ import { mergeGraphLinks, mergeGraphNodes } from './progressive-graph.js';
     }
 
     function show_node_detail(node, show = true) {
-        if (!node?.__threeObj) return;
+        if (network_view || !node?.__threeObj) return;
         const label = graph_node_label(node, show || graph_label_visible(node));
         if (!label) return;
         if (label.text !== node.first_name) label.text = node.first_name;
@@ -908,6 +921,10 @@ import { mergeGraphLinks, mergeGraphNodes } from './progressive-graph.js';
     }
 
     function set_graph_search_highlight(node, selected) {
+        if (network_nodes) {
+            network_nodes.highlight(node, selected);
+            return;
+        }
         if (!node?.__threeObj) return;
         const sprite = node.__threeObj;
         const label = node.__labelObj || (selected && graph_node_label(node, true));
@@ -1217,6 +1234,7 @@ import { mergeGraphLinks, mergeGraphNodes } from './progressive-graph.js';
         data = { ...graphData, nodes: graphData === data && viewer_present ? data.nodes : mergeGraphNodes(incremental || graphData === data ? data.nodes : [], graphData.nodes || [], presentation_viewer) };
         if (!incremental && confirmed_links.length) data.links = mergeGraphLinks(confirmed_links, data.links || [], data.nodes);
         graphData = data;
+        network_nodes?.update(graphData);
         Graph.graphData(graphData);
         drag_objects_dirty = true;
     };
@@ -1228,12 +1246,15 @@ import { mergeGraphLinks, mergeGraphNodes } from './progressive-graph.js';
         // искать родственные связи, то показываем стрелку цвета родственной связи.
         // В дереве родства своя цветовая гамма для оконченых узлов
 
-        .linkColor(link => highlighted_trust_path_links.has(link) ? '#00bfff' : link_color(link, 'rgb'))
-        .linkWidth(link => highlighted_trust_path_links.has(link) ? 3 : 1)
+        .linkColor(link => network_view ? networkLinkColor(link) :
+            highlighted_trust_path_links.has(link) ? '#00bfff' : link_color(link, 'rgb'))
+        .linkWidth(link => network_view ? 0.55 : highlighted_trust_path_links.has(link) ? 3 : 1)
         .linkOpacity(0.8)
         .linkCurvature(link => viewer_anchor_active && is_viewer_link(link) ? 0 : 0.25)
         .backgroundColor("#FFFFFF")
-        .nodeLabel('first_name')
+        .nodeLabel(network_view ? () => '' : 'first_name')
+        .nodeVal(network_view ? () => 1 : 'val')
+        .nodeRelSize(network_view ? networkNodeRadius : 4)
         .onNodeHover(node => {
             const previous_node = hovered_node;
             hovered_node = node;
@@ -1265,9 +1286,10 @@ import { mergeGraphLinks, mergeGraphNodes } from './progressive-graph.js';
         .onNodeRightClick(async function(node) {
             await show_popup(node);
         })
-        .linkDirectionalArrowLength(10)
+        .linkDirectionalArrowLength(network_view ? 7 : 10)
         .linkDirectionalArrowRelPos(1)
-        .linkDirectionalArrowColor(link => highlighted_trust_path_links.has(link) ? '#00bfff' : link_color(link, 'rgba'))
+        .linkDirectionalArrowColor(link => network_view ? networkLinkColor(link) :
+            highlighted_trust_path_links.has(link) ? '#00bfff' : link_color(link, 'rgba'))
     ;
     const ROD_LINK_DISTANCE = 195;
     Graph.d3Force('link').distance(parm_user_genesis_tree ? ROD_LINK_DISTANCE : 195);

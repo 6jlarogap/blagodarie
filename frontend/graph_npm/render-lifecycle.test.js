@@ -59,7 +59,7 @@ test('only same-origin IP-host thumbnails carry the deployed media version', con
     assert.equal(nodePhotoUrl({ photo }), photo);
 });
 
-test('shared graph renderer always creates visible photo nodes', async () => {
+test('portrait view creates visible photo nodes', async () => {
     const thumbnail = 'https://api.example/thumbnail/128x128.jpg';
     assert.equal(nodePhotoUrl({ photo: thumbnail }), thumbnail);
     assert.equal(
@@ -69,11 +69,10 @@ test('shared graph renderer always creates visible photo nodes', async () => {
 
     const source = await readFile(new URL('./main.js', import.meta.url), 'utf8');
     assert.match(source, /ForceGraph3D\(\{\s*controlType: trust_graph_route \? 'trackball' : 'orbit'\s*\}\)[\s\S]*?\.nodeThreeObject\(node => node_draw\(node\)\)/);
-    assert.match(source, /const neutral_node_texture = \(\(\) => \{[\s\S]*new THREE\.CanvasTexture\(canvas\)/);
+    assert.match(source, /const neutral_node_texture = network_view \? null : \(\(\) => \{[\s\S]*new THREE\.CanvasTexture\(canvas\)/);
     assert.match(source, /context\.arc\(32, 32, 29, 0, Math\.PI \* 2\)/);
     assert.match(source, /sprite\.add\(label\);\s*node\.__labelObj = label;/);
-    assert.match(source, /const load_node_photos = !trust_graph_route \|\| get_parm\('photos'\) !== 'off';/);
-    assert.match(source, /if \(load_node_photos && !node\.__photoTexture && !node\.__photoFailed\) \{\s*const url = nodePhotoUrl\(node\);/);
+    assert.match(source, /if \(!node\.__photoTexture && !node\.__photoFailed\) \{\s*const url = nodePhotoUrl\(node\);/);
     const showNodeDetail = source.match(/function show_node_detail[\s\S]*?\n    }/)[0];
     assert.doesNotMatch(showNodeDetail, /new SpriteText/);
     assert.match(showNodeDetail, /graph_node_label\(node, show \|\| graph_label_visible\(node\)\)/);
@@ -93,9 +92,8 @@ test('Schema renderer exposes a mobile reset-view control', async () => {
     assert.match(html, /#graph-loading\s*\{[\s\S]*background: rgba\(255, 255, 255, 0\.96\);[\s\S]*color: #000;[\s\S]*font: 700 16px\/1\.4 sans-serif;/);
     assert.match(html, /#show-trust-path-button\s*\{[\s\S]*top: 64px;[\s\S]*right: 12px;/);
     assert.match(source, /allTrustPathLinks\(\s*data\.nodes, data\.links, viewer_uuid, data\.root_node && data\.root_node\.uuid/);
-    assert.match(source, /linkColor\(link => highlighted_trust_path_links\.has\(link\)/);
-    assert.match(source, /linkWidth\(link => highlighted_trust_path_links\.has\(link\)/);
-    assert.match(source, /linkWidth\(link => highlighted_trust_path_links\.has\(link\) \? 3 : 1\)/);
+    assert.match(source, /linkColor\(link => network_view \? networkLinkColor\(link\) :\s*highlighted_trust_path_links\.has\(link\)/);
+    assert.match(source, /linkWidth\(link => network_view \? 0\.55 : highlighted_trust_path_links\.has\(link\) \? 3 : 1\)/);
     assert.doesNotMatch(source, /trustPathUrl|window\.location\.assign\(path\)/);
     assert.match(source, /screen2GraphCoords\(\s*width \/ 2,[\s\S]*distance/);
     assert.match(source, /node\.x = node\.fx = anchor\.x/);

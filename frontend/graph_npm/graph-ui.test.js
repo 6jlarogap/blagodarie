@@ -6,6 +6,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { TrackballControls } from 'three/examples/jsm/controls/TrackballControls.js';
 import { clearServiceGraph } from './service-participants.js';
 import { mergeGraphLinks, mergeGraphNodes } from './progressive-graph.js';
+import { createNetworkNodes, networkLinkColor, networkNodeRadius } from './network-visual.js';
 
 globalThis.window = {};
 const { default: ForceGraph3D } = await import('3d-force-graph');
@@ -54,7 +55,7 @@ const drawEnvironment = {
     THREE,
     SpriteText: LabelSprite,
     neutral_node_texture: null,
-    load_node_photos: true,
+    network_nodes: null,
     data: null,
     nodeSize: () => 10,
     node_text_color: () => '#000000',
@@ -81,12 +82,84 @@ const extract = (startMarker, endMarker) => source.slice(source.indexOf(startMar
 const findLoadedNodes = new Function(`return (${extract('    function find_loaded_nodes(', '    function set_graph_search_highlight(')})`)();
 const setSearchHighlight = compile(extract('    function set_graph_search_highlight(', '    function clear_graph_search('), {
     mobile_trust_graph: false,
+    network_nodes: null,
 });
+{
+    const routeSource = extract('    let parm_tg_group_chat_id', '    const viewer_uuid');
+    const networkExpression = source.match(/const network_view = ([^;]+);/)[1];
+    const route = new Function('get_parm', 'service_mode', 'service_offer_sid', 'get_api_url', 'paginate_users_count',
+        `${routeSource}\nreturn { network: ${networkExpression}, request: api_get_parms };`);
+    const resolve = query => route(name => new URLSearchParams(query).get(name), false, '', () => '', 20);
+    for (const flags of ['dover', 'rod', 'withalone', 'dover&rod', 'dover&withalone', 'rod&withalone', 'dover&rod&withalone']) {
+        const enabled = flags.split('&');
+        const result = resolve('photos=off&' + enabled.map(flag => flag + '=on').join('&'));
+        assert.equal(result.network, true, flags);
+        const request = new URL(result.request, 'https://test.invalid');
+        assert.equal(request.pathname, '/api/profile_genesis/all');
+        for (const flag of ['dover', 'rod', 'withalone']) {
+            assert.equal(request.searchParams.get(flag), enabled.includes(flag) ? 'on' : '', flags);
+        }
+    }
+    assert.equal(resolve('photos=off&f=0&q=20').network, true);
+    assert.equal(resolve('dover=on&rod=on&withalone=on').network, false);
+    const profile = resolve('user_trusts=person&dover=on&photos=off');
+    assert.equal(profile.network, false);
+    assert.match(profile.request, /^\/api\/profile_graph\?/);
+}
+{
+    const isolated = { id: 1 };
+    const trust = { id: 2 };
+    const kinship = { id: 3 };
+    const both = { id: 4 };
+    const dual = { id: 5 };
+    const network = createNetworkNodes(THREE);
+    const trustLink = { source: trust.id, target: both, attitude: 0, is_child: false, thanks_count: 0 };
+    const kinshipLink = { source: both, target: kinship.id, is_child: true, attitude: null, thanks_count: 0 };
+    const dualLink = { source: dual.id, target: both.id, is_child: true, attitude: 0, thanks_count: 0 };
+    const nodes = [isolated, trust, kinship, both, dual];
+    const draw = compile(source.slice(drawStart, drawEnd).trim(), { network_nodes: network });
+    const objects = nodes.map(draw);
+    for (const links of [[trustLink, kinshipLink], [kinshipLink, trustLink]]) {
+        network.update({ nodes, links });
+        assert.equal(objects[3].material, objects[1].material);
+    }
+    network.update({ nodes, links: [trustLink, kinshipLink, dualLink] });
+    assert.deepEqual(objects.map(object => object.material.uniforms.fill.value.getHexString()),
+        ['64748b', '087f5b', '7134a6', '087f5b', '087f5b']);
+    assert.equal(objects[4].material, objects[1].material);
+    for (const object of objects) {
+        assert.equal(object.geometry, objects[0].geometry);
+        assert.equal(object.geometry.parameters.radius, networkNodeRadius);
+        assert.equal(object.children.length, 0, 'network nodes have no label or portrait children');
+        assert.equal(object.material.map, undefined);
+    }
+    assert.equal(networkLinkColor(trustLink), '#087f5b');
+    assert.equal(networkLinkColor(kinshipLink), '#7134a6');
+    assert.equal(networkLinkColor(dualLink), '#087f5b');
+    assert.match(source, /\.linkColor\(link => network_view \? networkLinkColor\(link\)/);
+    assert.match(source, /\.linkDirectionalArrowColor\(link => network_view \? networkLinkColor\(link\)/);
+    assert.match(source, /\.nodeLabel\(network_view \? \(\) => '' : 'first_name'\)/);
+    const highlight = compile(extract('    function set_graph_search_highlight(', '    function clear_graph_search('), {
+        network_nodes: network,
+    });
+    const detail = compile(extract('    function show_node_detail(', '    function select_node('), { network_view: true });
+    isolated.__threeObj = objects[0];
+    const initialMaterial = objects[0].material;
+    highlight(isolated, true);
+    detail(isolated);
+    assert.notEqual(objects[0].material, initialMaterial);
+    assert.equal(objects[0].children.length, 0);
+    highlight(isolated, false);
+    assert.equal(objects[0].material, initialMaterial);
+    network.update({ nodes, links: [] });
+    assert(objects.every(object => object.material === initialMaterial));
+    network.dispose();
+}
 {
     const labelNode = { first_name: 'Zoom', __threeObj: new THREE.Sprite() };
     const labelCamera = new THREE.PerspectiveCamera(50);
     const labels = {
-        ...drawEnvironment, mobile_trust_graph: true, mobile_labels_visible: false,
+        ...drawEnvironment, network_view: false, mobile_trust_graph: true, mobile_labels_visible: false,
         DEFAULT_NODE_SIZE: 25, hovered_node: null, node_current: null,
         Graph: {
             camera: () => labelCamera,
@@ -526,6 +599,7 @@ setSearchHighlight(staleNode, true);
 const dataEnv = { render_lifecycle: { resume() { resumed++; } }, active_node_drag: dragState, drag_controls: drag,
     controls: orbit, rotateKey: 'enableRotate', panKey: 'enablePan',
     data: { nodes: [], links: [] }, presentation_viewer: null, confirmed_links: [], mergeGraphNodes, mergeGraphLinks,
+    network_nodes: null,
     drag_objects_dirty: dirty, Graph: { graphData(data) { graphData = data; }, d3ReheatSimulation() { reheated++; } },
     graph_search_selected: staleNode, graph_search_results: [{ id: 88 }], graph_search_input: new UiElement(),
     graph_search_results_node: new UiElement(), graph_search_status: new UiElement(), graph_search_clear: new UiElement(),
@@ -565,6 +639,7 @@ assert.deepEqual(drag.objects, [nextNode.__threeObj], 'rendered roster replaces 
 let viewerGraphData;
 const viewerEnv = { data: { nodes: [{ id: 23 }], links: [] }, presentation_viewer: { id: 99, uuid: 'viewer' },
     mergeGraphNodes, mergeGraphLinks, confirmed_links: [], render_lifecycle: { resume() {} }, active_node_drag: null,
+    network_nodes: null,
     Graph: { graphData(value) { viewerGraphData = value; } } };
 compile(setText, viewerEnv)(viewerEnv.data, true);
 assert(viewerGraphData.nodes.some(node => node.id === 99), 'live graph inserts the presentation viewer when enabled');
