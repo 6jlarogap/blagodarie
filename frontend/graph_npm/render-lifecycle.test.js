@@ -68,7 +68,7 @@ test('portrait view creates visible photo nodes', async () => {
     );
 
     const source = await readFile(new URL('./main.js', import.meta.url), 'utf8');
-    assert.match(source, /ForceGraph3D\(\{\s*controlType: trust_graph_route \? 'trackball' : 'orbit'\s*\}\)[\s\S]*?\.nodeThreeObject\(node => node_draw\(node\)\)/);
+    assert.match(source, /ForceGraph3D\(\{\s*controlType: trackball_controls \? 'trackball' : 'orbit'\s*\}\)[\s\S]*?\.nodeThreeObject\(node => node_draw\(node\)\)/);
     assert.match(source, /const neutral_node_texture = network_view \? null : \(\(\) => \{[\s\S]*new THREE\.CanvasTexture\(canvas\)/);
     assert.match(source, /context\.arc\(32, 32, 29, 0, Math\.PI \* 2\)/);
     assert.match(source, /sprite\.add\(label\);\s*node\.__labelObj = label;/);

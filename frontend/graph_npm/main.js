@@ -80,6 +80,7 @@ import { bindRenderLifecycle, capGraphFrameRate } from './render-lifecycle.js';
 import { applyGroupGraphAccessibility, isGroupGraphMessage } from './group-graph-message.js';
 import { createPhotoTextureCache, DEFAULT_NODE_SIZE, nodePhotoUrl, nodeSize } from './node-visual.js';
 import { createNetworkNodes, networkLinkColor, networkNodeRadius } from './network-visual.js';
+import { createSpaceLayout } from './space-layout.js';
 import { allTrustPathLinks } from './trust-path-button.js';
 import { clearServiceGraph as clearScopedServiceGraph, clearServiceSelection as clearScopedServiceSelection,
     createServiceParticipantsReader, hasServiceOfferParameter } from './service-participants.js';
@@ -654,6 +655,9 @@ import { mergeGraphLinks, mergeGraphNodes } from './progressive-graph.js';
     }
 
     const network_view = full_graph_route && photos_off;
+    const space_layout = network_view && get_parm('layout') === 'space';
+    const trackball_controls = trust_graph_route || space_layout;
+    let update_space_layout;
     const network_nodes = network_view ? createNetworkNodes(THREE) : null;
     if (network_nodes) {
         window.addEventListener('pagehide', event => {
@@ -1235,10 +1239,11 @@ import { mergeGraphLinks, mergeGraphNodes } from './progressive-graph.js';
         if (!incremental && confirmed_links.length) data.links = mergeGraphLinks(confirmed_links, data.links || [], data.nodes);
         graphData = data;
         network_nodes?.update(graphData);
+        if (space_layout) update_space_layout = createSpaceLayout(graphData.nodes, graphData.links);
         Graph.graphData(graphData);
         drag_objects_dirty = true;
     };
-    Graph = ForceGraph3D({ controlType: trust_graph_route ? 'trackball' : 'orbit' })
+    Graph = ForceGraph3D({ controlType: trackball_controls ? 'trackball' : 'orbit' })
         .enableNodeDrag(false)
         .nodeThreeObject(node => node_draw(node))
         .nodePositionUpdate((nodeObject, coords, node) => anchor_viewer_node(nodeObject, node))
@@ -1836,10 +1841,10 @@ import { mergeGraphLinks, mergeGraphNodes } from './progressive-graph.js';
         Graph.d3AlphaDecay(0.08);
         Graph.cooldownTicks(0);
         const controls = Graph.controls();
-        if (trust_graph_route) controls.staticMoving = true;
+        if (trackball_controls) controls.staticMoving = true;
         else controls.touches.TWO = THREE.TOUCH.DOLLY_ROTATE;
-        const rotateKey = trust_graph_route ? 'noRotate' : 'enableRotate';
-        const panKey = trust_graph_route ? 'noPan' : 'enablePan';
+        const rotateKey = trackball_controls ? 'noRotate' : 'enableRotate';
+        const panKey = trackball_controls ? 'noPan' : 'enablePan';
         drag_controls = new DragControls([], Graph.camera(), Graph.renderer().domElement);
         drag_controls.addEventListener('dragstart', event => {
             const obj = event.object;
@@ -1850,7 +1855,7 @@ import { mergeGraphLinks, mergeGraphNodes } from './progressive-graph.js';
             if (node === viewer_node) release_viewer_anchor();
             active_node_drag = { obj, graph_obj, node, fx: node.fx, fy: node.fy, fz: node.fz,
                 rotate: controls[rotateKey], pan: controls[panKey] };
-            controls[rotateKey] = controls[panKey] = trust_graph_route;
+            controls[rotateKey] = controls[panKey] = trackball_controls;
             node.fx = node.x; node.fy = node.y; node.fz = node.z;
             obj.__dragStart = obj.position.clone();
             obj.__dragPrevious = obj.position.clone();
@@ -1921,12 +1926,16 @@ import { mergeGraphLinks, mergeGraphNodes } from './progressive-graph.js';
             }, {passive: true});
         }
         Graph.onEngineTick(() => {
+            update_space_layout?.();
             if (drag_objects_dirty) {
                 syncGraphDragObjects(drag_controls, Graph.graphData().nodes);
                 drag_objects_dirty = false;
             }
             render_lifecycle.keepAlive();
-        }).onEngineStop(render_lifecycle.idle);
+        }).onEngineStop(() => {
+            update_space_layout?.();
+            render_lifecycle.idle();
+        });
         document.querySelector('#reset-view-button').addEventListener('click', () => {
             reset_graph_view();
         });

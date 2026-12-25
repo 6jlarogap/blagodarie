@@ -22,7 +22,19 @@ assert.match(html, /#graph-search\s*\{[^}]*left:\s*12px/);
 assert.match(html, /#graph-search\s*\{[^}]*width:\s*fit-content/);
 assert.match(html, /#graph-search-body\s*\{[^}]*width:\s*min\(260px/);
 assert.match(source, /graph_search_body\.addEventListener\('keydown'/);
-assert.match(source, /Graph = ForceGraph3D\(\{\s*controlType: trust_graph_route \? 'trackball' : 'orbit'\s*\}\)/);
+assert.match(source, /Graph = ForceGraph3D\(\{\s*controlType: trackball_controls \? 'trackball' : 'orbit'\s*\}\)/);
+const spaceLayoutExpression = source.match(/const space_layout = ([^;]+);/)[1];
+const trackballExpression = source.match(/const trackball_controls = ([^;]+);/)[1];
+const resolveSpaceLayout = new Function('network_view', 'get_parm', 'trust_graph_route',
+    `const space_layout = ${spaceLayoutExpression}; return [space_layout, ${trackballExpression}];`);
+const getLayout = query => name => new URLSearchParams(query).get(name);
+assert.deepEqual(resolveSpaceLayout(true, getLayout('layout=space'), false), [true, true]);
+assert.deepEqual(resolveSpaceLayout(false, getLayout('layout=space'), false), [false, false]);
+assert.deepEqual(resolveSpaceLayout(true, getLayout(''), false), [false, false]);
+assert.deepEqual(resolveSpaceLayout(false, getLayout(''), true), [false, true]);
+assert.match(source, /if \(trackball_controls\) controls\.staticMoving = true;/);
+assert.match(source, /Graph\.onEngineTick\(\(\) => \{\s*update_space_layout\?\.\(\);/);
+assert.match(source, /\.onEngineStop\(\(\) => \{\s*update_space_layout\?\.\(\);\s*render_lifecycle\.idle\(\);/);
 const trustRouteExpression = source.match(/trust_graph_route = (parm_dover[^;]+);/)[1];
 const trustRoute = new Function('parm_dover', 'parm_rod', 'parm_withalone', 'parm_f', 'parm_q', `return ${trustRouteExpression};`);
 assert.equal(trustRoute('on', '', '', NaN, NaN), true);
@@ -599,7 +611,7 @@ setSearchHighlight(staleNode, true);
 const dataEnv = { render_lifecycle: { resume() { resumed++; } }, active_node_drag: dragState, drag_controls: drag,
     controls: orbit, rotateKey: 'enableRotate', panKey: 'enablePan',
     data: { nodes: [], links: [] }, presentation_viewer: null, confirmed_links: [], mergeGraphNodes, mergeGraphLinks,
-    network_nodes: null,
+    network_nodes: null, space_layout: false,
     drag_objects_dirty: dirty, Graph: { graphData(data) { graphData = data; }, d3ReheatSimulation() { reheated++; } },
     graph_search_selected: staleNode, graph_search_results: [{ id: 88 }], graph_search_input: new UiElement(),
     graph_search_results_node: new UiElement(), graph_search_status: new UiElement(), graph_search_clear: new UiElement(),
@@ -640,7 +652,7 @@ let viewerGraphData;
 const viewerEnv = { data: { nodes: [{ id: 23 }], links: [] }, presentation_viewer: { id: 99, uuid: 'viewer' },
     mergeGraphNodes, mergeGraphLinks, confirmed_links: [], render_lifecycle: { resume() {} }, active_node_drag: null,
     network_nodes: null,
-    Graph: { graphData(value) { viewerGraphData = value; } } };
+    space_layout: false, Graph: { graphData(value) { viewerGraphData = value; } } };
 compile(setText, viewerEnv)(viewerEnv.data, true);
 assert(viewerGraphData.nodes.some(node => node.id === 99), 'live graph inserts the presentation viewer when enabled');
 dataEnv.graph_search_selected = selectedNode;
