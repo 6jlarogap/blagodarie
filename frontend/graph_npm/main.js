@@ -1251,7 +1251,7 @@ import { mergeGraphLinks, mergeGraphNodes } from './progressive-graph.js';
         .linkColor(link => network_view ? networkLinkColor(link) :
             highlighted_trust_path_links.has(link) ? '#00bfff' : link_color(link, 'rgb'))
         .linkWidth(link => network_view ? 0.55 : highlighted_trust_path_links.has(link) ? 3 : 1)
-        .linkOpacity(0.8)
+        .linkOpacity(network_view ? 1 : 0.8)
         .linkCurvature(link => viewer_anchor_active && is_viewer_link(link) ? 0 : 0.25)
         .backgroundColor("#FFFFFF")
         .nodeLabel(network_view ? () => '' : 'first_name')
@@ -2107,30 +2107,20 @@ import { mergeGraphLinks, mergeGraphNodes } from './progressive-graph.js';
                     progress.value = value;
                 });
                 const theme_select = document.querySelector('#graph-theme-select');
-                const bright_arrows = document.querySelector('#graph-bright-arrows');
-                const brightness = { light: false, dark: true };
                 apply_network_layout();
                 mount_graph();
                 set_graph_data(data, true);
                 function update_network_display() {
                     const dark = theme_select.value === 'dark';
-                    const bright = brightness[theme_select.value];
-                    bright_arrows.checked = bright;
                     document.body.classList.toggle('graph-dark', dark);
                     network_nodes.setDark(dark);
-                    const link_color = link => networkLinkColor(link, dark, bright);
+                    const link_color = link => networkLinkColor(link, dark);
                     Graph.backgroundColor(dark ? '#101826' : '#FFFFFF')
-                        .linkOpacity(bright ? 1 : 0.8)
                         .linkColor(link_color).linkDirectionalArrowColor(link_color);
                     render_lifecycle.resume();
                 }
                 theme_select.addEventListener('change', update_network_display);
-                bright_arrows.addEventListener('change', () => {
-                    brightness[theme_select.value] = bright_arrows.checked;
-                    update_network_display();
-                });
                 theme_select.value = 'light';
-                bright_arrows.checked = brightness.light;
                 document.querySelector('#graph-display-options').hidden = false;
             } catch (error) {
                 if (!graph_load_controller.signal.aborted) set_graph_loading(error.message || 'Не удалось рассчитать граф.', true);

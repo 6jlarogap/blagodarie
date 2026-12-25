@@ -4,8 +4,8 @@ const trustColor = '#087f5b';
 const kinshipColor = '#7134a6';
 const nodeColors = ['#168ad8', trustColor, kinshipColor, '#d97706'];
 const darkNodeColors = ['#7addff', '#43d9a3', '#bf92f3', '#fce588'];
-const brightLinkColors = { [TRUST]: '#008354', [KINSHIP]: '#8b35c0' };
-const darkBrightLinkColors = { [TRUST]: '#73efbd', [KINSHIP]: '#d7b4ff' };
+const linkColors = { [TRUST]: '#008354', [KINSHIP]: '#8b35c0' };
+const darkLinkColors = { [TRUST]: '#73efbd', [KINSHIP]: '#d7b4ff' };
 const highlightIndex = 3;
 
 export const networkNodeRadius = 4;
@@ -15,10 +15,8 @@ function linkMembership(link) {
     return link.attitude != null ? KINSHIP | TRUST : KINSHIP;
 }
 
-export function networkLinkColor(link, dark = false, bright = false) {
-    const colors = bright
-        ? (dark ? darkBrightLinkColors : brightLinkColors)
-        : (dark ? darkNodeColors : nodeColors);
+export function networkLinkColor(link, dark = false) {
+    const colors = dark ? darkLinkColors : linkColors;
     return colors[linkMembership(link) & TRUST ? TRUST : KINSHIP];
 }
 

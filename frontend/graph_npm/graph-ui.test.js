@@ -30,7 +30,7 @@ assert.equal(useTrackball(false, true), true);
 assert.equal(useTrackball(false, false), false);
 assert.doesNotMatch(html, /id="graph-layout-select"/);
 assert.doesNotMatch(source, /get_parm\('layout'\)/);
-assert.match(html, /<label><input id="graph-bright-arrows" type="checkbox"> Яркие стрелки<\/label>/);
+assert.doesNotMatch(html, /graph-bright-arrows/);
 assert.match(html, /id="graph-display-options" hidden/);
 assert.match(html, /id="graph-layout-progress" aria-labelledby="graph-loading-text" hidden/);
 assert.match(source, /await calculateNetworkLayout\([\s\S]*?apply_network_layout\(\);\s*mount_graph\(\);\s*set_graph_data\(data, true\);/);
@@ -95,31 +95,22 @@ const functionText = (name, next) => source.slice(source.indexOf(`    function $
 const extract = (startMarker, endMarker) => source.slice(source.indexOf(startMarker), source.indexOf(endMarker, source.indexOf(startMarker))).trim();
 {
     const theme = new EventTarget();
-    const arrows = new EventTarget();
     const setup = extract("                const theme_select =", "                document.querySelector('#graph-display-options')");
     const body = { classList: { toggle() {} } };
-    const document = { body, querySelector: id => id === '#graph-theme-select' ? theme : arrows };
-    const testGraph = ForceGraph3D({ controlType: 'orbit' });
+    const document = { body, querySelector: id => id === '#graph-theme-select' ? theme : null };
+    const testGraph = ForceGraph3D({ controlType: 'orbit' }).linkOpacity(1);
     compile(`() => { ${setup} }`, {
         document, Graph: testGraph, networkLinkColor, network_nodes: { setDark() {} },
         render_lifecycle: { resume() {} }, data: {}, apply_network_layout() {}, mount_graph() {}, set_graph_data() {},
     })();
     assert.equal(theme.value, 'light');
-    assert.equal(arrows.checked, false);
-    for (const [value, bright] of [['dark', true], ['light', false], ['dark', false], ['light', true]]) {
+    const links = [{}, { is_child: true }];
+    for (const [value, colors] of [['dark', ['#73efbd', '#d7b4ff']], ['light', ['#008354', '#8b35c0']]]) {
         theme.value = value;
         theme.dispatchEvent(new Event('change'));
-        assert.equal(arrows.checked, bright);
-        assert.equal(testGraph.linkOpacity(), bright ? 1 : 0.8);
-        const colors = [{}, { is_child: true }];
-        assert.deepEqual(colors.map(testGraph.linkColor()), colors.map(link => networkLinkColor(link, value === 'dark', bright)));
-        assert.deepEqual(colors.map(testGraph.linkDirectionalArrowColor()), colors.map(testGraph.linkColor()));
-        for (const link of colors) {
-            assert.notEqual(networkLinkColor(link, value === 'dark', true), networkLinkColor(link, value === 'dark', false));
-        }
-        arrows.checked = !bright;
-        arrows.dispatchEvent(new Event('change'));
-        assert.equal(testGraph.linkOpacity(), bright ? 0.8 : 1);
+        assert.equal(testGraph.linkOpacity(), 1);
+        assert.deepEqual(links.map(testGraph.linkColor()), colors);
+        assert.deepEqual(links.map(testGraph.linkDirectionalArrowColor()), colors);
     }
 }
 const findLoadedNodes = new Function(`return (${extract('    function find_loaded_nodes(', '    function set_graph_search_highlight(')})`)();
@@ -172,7 +163,6 @@ const setSearchHighlight = compile(extract('    function set_graph_search_highli
     network.setDark(true);
     assert.deepEqual(objects.map(object => object.material.uniforms.fill.value.getHexString()),
         ['7addff', '43d9a3', 'bf92f3', '43d9a3', '43d9a3']);
-    assert.equal(networkLinkColor(kinshipLink, true), '#bf92f3');
     network.setDark(false);
     assert.equal(objects[4].material, objects[1].material);
     for (const object of objects) {
@@ -181,10 +171,11 @@ const setSearchHighlight = compile(extract('    function set_graph_search_highli
         assert.equal(object.children.length, 0, 'network nodes have no label or portrait children');
         assert.equal(object.material.map, undefined);
     }
-    assert.equal(networkLinkColor(trustLink), '#087f5b');
-    assert.equal(networkLinkColor(kinshipLink), '#7134a6');
-    assert.equal(networkLinkColor(dualLink), '#087f5b');
+    assert.equal(networkLinkColor(trustLink), '#008354');
+    assert.equal(networkLinkColor(kinshipLink), '#8b35c0');
+    assert.equal(networkLinkColor(dualLink), '#008354');
     assert.match(source, /\.linkColor\(link => network_view \? networkLinkColor\(link\)/);
+    assert.match(source, /\.linkOpacity\(network_view \? 1 : 0\.8\)/);
     assert.match(source, /\.linkDirectionalArrowColor\(link => network_view \? networkLinkColor\(link\)/);
     assert.match(source, /\.nodeLabel\(network_view \? \(\) => '' : 'first_name'\)/);
     const highlight = compile(extract('    function set_graph_search_highlight(', '    function clear_graph_search('), {
