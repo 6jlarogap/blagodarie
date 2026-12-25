@@ -1162,6 +1162,10 @@ async def cmd_personal_list(message: Message, state: FSMContext):
 @router.message(F.chat.type.in_((ChatType.PRIVATE,)), StateFilter(None))
 async def message_to_bot(message: Message, state: FSMContext):
 
+    youtube_controls_id = _youtube_controls_id(message)
+    if youtube_controls_id:
+        logging.info('youtube_controls stage=selected busy=%s', False)
+
     # Deeplink. Если щелкнуть по нему, все ок. Если загнать в бот, то никакой реакции
     #
     if message.content_type == ContentType.TEXT and  Misc.arg_deeplink(message.text):
@@ -1290,13 +1294,11 @@ async def message_to_bot(message: Message, state: FSMContext):
             'Дальнейшие действия будут Вам предложены\n'
         )
         return
-    if message.chat.type == 'private' and len(message_text.split()) == 1:
-        youtube_id, _ = video_vote_youtube_source(message_text.strip(), allow_playlist=False)
-        if youtube_id:
-            existing = Misc.get_youtube_id(message_text)
-            youtube_link = existing[1] if existing else f'https://youtu.be/{youtube_id}'
-            await answer_youtube_message(message, youtube_id, youtube_link, offer_controls=True)
-            return
+    if youtube_controls_id:
+        existing = Misc.get_youtube_id(message_text)
+        youtube_link = existing[1] if existing else f'https://youtu.be/{youtube_controls_id}'
+        await answer_youtube_message(message, youtube_controls_id, youtube_link, offer_controls=True)
+        return
     if m := Misc.get_youtube_id(message_text):
         youtube_id, youtube_link = m
         await answer_youtube_message(message, youtube_id, youtube_link)
@@ -1663,6 +1665,20 @@ async def process_new_org_ask(message: Message, state: FSMContext):
             )
     await state.clear()
 
+def _youtube_controls_id(message):
+    text = getattr(message, 'text', None) or ''
+    if message.chat.type == ChatType.PRIVATE and len(text.split()) == 1:
+        youtube_id, _ = video_vote_youtube_source(text.strip(), allow_playlist=False)
+        return youtube_id
+    return None
+
+
+async def trace_youtube_controls(handler, message, data):
+    if _youtube_controls_id(message):
+        logging.info('youtube_controls stage=received busy=%s', data.get('raw_state') is not None)
+    return await handler(message, data)
+
+
 async def answer_youtube_message(message, youtube_id, youtube_link, *, offer_controls=False):
     """
     На запрос авторизации на сайт голосования или в ответ на youtube ссылку в бот
@@ -1693,11 +1709,16 @@ async def answer_youtube_message(message, youtube_id, youtube_link, *, offer_con
             text='Открыть пульт',
             web_app=WebAppInfo(url=setup_url),
         )])
-    await message.reply(
-        reply,
-        reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),
-        link_preview_options=LinkPreviewOptions(is_disabled=False),
-    )
+    markup = InlineKeyboardMarkup(inline_keyboard=buttons)
+    preview = LinkPreviewOptions(is_disabled=False)
+    try:
+        await message.reply(reply, reply_markup=markup, link_preview_options=preview)
+    except Exception:
+        if offer_controls:
+            logging.info('youtube_controls stage=send busy=%s result=error', False)
+        raise
+    if offer_controls:
+        logging.info('youtube_controls stage=send busy=%s result=ok', False)
 
 
 @router.message(F.chat.type.in_((ChatType.PRIVATE,)), StateFilter(FSMagreeToRules.ask))

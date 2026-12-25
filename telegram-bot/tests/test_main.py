@@ -40,6 +40,8 @@ class MainLifecycleTests(unittest.IsolatedAsyncioTestCase):
         ):
             module = types.ModuleType(name)
             module.router = object()
+            if name == 'handler_bot':
+                module.trace_youtube_controls = mock.AsyncMock()
             sys.modules[name] = module
 
         class Session:
@@ -59,6 +61,8 @@ class MainLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 self.delete_webhook_kwargs = kwargs
 
         class RuntimeDispatcher:
+            message = types.SimpleNamespace(outer_middleware=mock.Mock())
+
             def include_routers(self, *_routers):
                 pass
 

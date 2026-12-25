@@ -87,7 +87,7 @@ async def main_():
     me.bot_data = await bot.get_me()
     me.api_session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=settings.HTTP_TIMEOUT))
     try:
-        from handler_bot import router as router_bot
+        from handler_bot import router as router_bot, trace_youtube_controls
         from handler_evening import router as router_evening
         from handler_callbacks import router as router_callbacks
         from handler_group import router as router_group
@@ -111,6 +111,8 @@ async def main_():
                         pass
         if schedule_start:
             scheduler.start()
+
+        dp.message.outer_middleware(trace_youtube_controls)
 
         dp.include_routers(
             router_universal_offer,

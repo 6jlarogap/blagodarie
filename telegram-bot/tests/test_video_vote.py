@@ -8,6 +8,42 @@ from bot_test_harness import import_fresh, install_dependency_stubs
 
 
 class VoteCardTests(unittest.IsolatedAsyncioTestCase):
+    async def test_youtube_controls_markers_only_log_stage_busy_and_result(self):
+        from bot_test_harness import FakeMessage, FakeState
+
+        install_dependency_stubs(stub_common=False)
+        handler = import_fresh('handler_bot')
+        ordinary = FakeMessage(text='обычное сообщение')
+        link = FakeMessage(text='https://youtu.be/nb4xWwnbsYM')
+        continuation = AsyncMock()
+        with (
+            patch.object(handler.settings, 'VOTE_URL', 'https://vote.example', create=True),
+            patch.object(handler.settings, 'GRAPH_HOST', 'https://graph.example', create=True),
+            patch.object(handler.settings, 'MAP_HOST', 'https://map.example', create=True),
+            patch.object(handler.Misc, 'post_tg_user', new=AsyncMock(return_value=(200, {}))),
+            patch.object(handler.Misc, 'make_login_url'),
+            patch.object(handler.Misc, 'make_launch_button'),
+            self.assertLogs(level='INFO') as captured,
+        ):
+            await handler.trace_youtube_controls(continuation, ordinary, {})
+            await handler.trace_youtube_controls(continuation, link, {'raw_state': 'busy'})
+            await handler.trace_youtube_controls(continuation, link, {})
+            await handler.message_to_bot(link, FakeState())
+            with patch.object(link, 'reply', new=AsyncMock(side_effect=RuntimeError('private exception'))):
+                with self.assertRaisesRegex(RuntimeError, 'private exception'):
+                    await handler.answer_youtube_message(
+                        link, 'nb4xWwnbsYM', link.text, offer_controls=True,
+                    )
+
+        self.assertEqual(continuation.await_count, 3)
+        messages = [record.getMessage() for record in captured.records]
+        self.assertEqual([message for message in messages if message.startswith('youtube_controls ')], [
+            'youtube_controls stage=received busy=True',
+            'youtube_controls stage=received busy=False',
+            'youtube_controls stage=selected busy=False',
+            'youtube_controls stage=send busy=False result=ok',
+            'youtube_controls stage=send busy=False result=error',
+        ])
     async def test_youtube_reply_builds_a_webapp_button_and_preserves_old_buttons(self):
         from bot_test_harness import FakeMessage
 
