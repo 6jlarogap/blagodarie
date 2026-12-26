@@ -2243,6 +2243,7 @@ class Misc(object):
                 chat_id=chat.id,
                 text=text,
                 reply_markup=reply_markup,
+                disable_notification=True,
             )
         except (TelegramBadRequest, TelegramForbiddenError, TelegramNetworkError):
             logging.exception("Failed to send pin message to chat %s", chat.id)

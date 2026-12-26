@@ -123,11 +123,13 @@ class CommonRuntimeDeeplinkTests(unittest.TestCase):
     def test_sent_message_survives_storage_failure_and_send_failure_is_logged(self):
         chat = types.SimpleNamespace(id=-100123, title='Тест', username='', type='group')
         sent = types.SimpleNamespace(message_id=42)
+        send_message = mock.AsyncMock(return_value=sent)
         with mock.patch.object(self.common.Misc, 'make_pin_group_message', mock.AsyncMock(return_value=('pin', None))), \
-             mock.patch.object(self.common, 'bot', types.SimpleNamespace(send_message=mock.AsyncMock(return_value=sent))), \
+             mock.patch.object(self.common, 'bot', types.SimpleNamespace(send_message=send_message)), \
              mock.patch.object(self.common.TgGroup, 'put', mock.AsyncMock(side_effect=RuntimeError('store failed'))), \
              self.assertLogs(level='ERROR') as logs:
             self.assertIs(asyncio.run(self.common.Misc.send_pin_group_message(chat)), sent)
+        send_message.assert_awaited_once_with(chat_id=chat.id, text='pin', reply_markup=None, disable_notification=True)
         self.assertIn('store failed', logs.output[0])
         with mock.patch.object(self.common.Misc, 'make_pin_group_message', mock.AsyncMock(return_value=('pin', None))), \
              mock.patch.object(self.common, 'bot', types.SimpleNamespace(send_message=mock.AsyncMock(side_effect=self.common.TelegramNetworkError('send failed')))), \
