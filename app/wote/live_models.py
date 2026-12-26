@@ -3,6 +3,11 @@ import uuid
 from django.db import models
 
 
+class LiveVoteRecordingConsent(models.Model):
+    telegram_id = models.PositiveBigIntegerField(unique=True)
+    consent = models.BooleanField(default=False)
+
+
 class LiveVoteEvent(models.Model):
     public_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
     host_telegram_id = models.PositiveBigIntegerField(null=True)
@@ -41,6 +46,8 @@ class TelegramVideoChatMessage(models.Model):
 
 
 class LiveVote(models.Model):
+    recording_display_approved = models.BooleanField(default=False)
+
     class Choice(models.TextChoices):
         YES = "yes"
         NO = "no"

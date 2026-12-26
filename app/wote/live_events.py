@@ -32,7 +32,7 @@ def change_payload(event_id, previous):
     close_old_connections()
     try:
         event = LiveVoteEvent.objects.filter(public_id=event_id).first()
-        if event is None:
+        if event is None or (event.youtube_id and not event.youtube_live):
             return None
         if event.revision == previous:
             return {}

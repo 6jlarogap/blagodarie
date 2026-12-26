@@ -1,0 +1,25 @@
+<button id="vote-participants-open" type="button" hidden>Участники</button>
+<dialog id="vote-participants" aria-labelledby="vote-participants-title">
+  <header class="vote-participants-controls">
+    <h2 id="vote-participants-title">Участники голосования</h2>
+    <button id="vote-participants-close" type="button">Закрыть</button>
+    <div role="group" aria-label="Представление">
+      <button id="vote-participants-map" type="button" aria-pressed="true">Карта</button>
+      <button id="vote-participants-sphere" type="button" aria-pressed="false">Сфера</button>
+    </div>
+    <label>Диапазон
+      <select id="vote-participants-range">
+        <option value="all">Всё видео</option>
+        <option value="segment">Отрезок</option>
+      </select>
+    </label>
+    <form id="vote-participants-segment" hidden>
+      <label>От, сек. <input name="start" type="number" step="1" min="0" required></label>
+      <label>До, сек. <input name="end" type="number" step="1" min="0" required></label>
+      <button type="submit">Показать</button>
+    </form>
+  </header>
+  <p id="vote-participants-status" role="status"></p>
+  <div id="vote-participants-visual"></div>
+  <ul id="vote-participants-list" aria-label="Участники"></ul>
+</dialog>

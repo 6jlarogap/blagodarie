@@ -16,6 +16,7 @@ class Element extends EventTarget {
     toggleAttribute() {}
     children = [];
     append(...children) { this.children.push(...children); }
+    after(first) { this.nextElementSibling = first; }
     replaceChildren(...children) { this.children = children; }
     showModal() { this.open = true; }
     close() {
@@ -25,7 +26,7 @@ class Element extends EventTarget {
     click() { this.dispatchEvent(new Event("click")); }
 }
 
-function launch(initData, { videoId, live = false, position, preload = true } = {}) {
+function launch(initData, { videoId, live = false, position, preload = true, consent = true } = {}) {
     const elements = new Map([...html.matchAll(/<[^<>]+\bid="([^"]+)"[^<>]*>/g)].map(([tag, id]) => [
         id, Object.assign(new Element(), { hidden: tag.includes(" hidden") }),
     ]));
@@ -37,11 +38,15 @@ function launch(initData, { videoId, live = false, position, preload = true } = 
         return [choice, button];
     }));
     get("choices").querySelectorAll = () => Object.values(buttons);
+    get("choices").closest = () => get("choices");
 
     const writes = [];
+    const seeks = [];
+    const recording = videoId && !live;
     const snapshot = {
-        status: "live",
-        starts_at: "2026-12-01T10:00:00Z",
+        status: recording ? "pending" : "live",
+        starts_at: recording ? null : "2026-12-01T10:00:00Z",
+        recording_display_consent: consent,
         server_now: "2026-12-01T10:00:12Z",
         revision: 1,
         counts: [],
@@ -57,8 +62,12 @@ function launch(initData, { videoId, live = false, position, preload = true } = 
     });
     let events;
     let tick;
+    let playerState = -1;
     function Player(_iframe, options) {
         events = options.events;
+        this.getPlayerState = () => playerState;
+        this.getDuration = () => 180;
+        this.seekTo = (second) => seeks.push(second);
         this.getCurrentTime = () => {
             if (position instanceof Error) throw position;
             return position;
@@ -77,13 +86,19 @@ function launch(initData, { videoId, live = false, position, preload = true } = 
         WebSocket: EventTarget,
         document,
         fetch: async (route, options) => {
-            if (route !== "snapshot/") {
+            if (route === "recording-consent/") {
+                assert.equal(options.method, "POST");
+                assert.equal(options.headers["X-Telegram-Init-Data"], initData);
+                snapshot.recording_display_consent = JSON.parse(options.body).consent;
+            } else if (route !== "snapshot/") {
                 assert.equal(route, "votes/");
                 assert.equal(options.method, "POST");
                 assert.equal(options.headers["X-Telegram-Init-Data"], initData);
                 writes.push(JSON.parse(options.body));
             }
-            return { ok: true, json: async () => ({ ...snapshot }) };
+            const data = recording && !snapshot.recording_display_consent
+                ? { recording_consent_required: true } : { ...snapshot };
+            return { ok: true, json: async () => data };
         },
         performance,
         setInterval(callback) { tick = callback; },
@@ -91,8 +106,12 @@ function launch(initData, { videoId, live = false, position, preload = true } = 
         window,
     });
     return {
-        get, buttons, writes, snapshot, document,
+        get, buttons, writes, seeks, snapshot, document,
         ready() { events.onReady(); },
+        state(next) {
+            playerState = next;
+            events.onStateChange();
+        },
         fail(code) { events.onError({ data: code }); },
         seek(next) {
             position = next;

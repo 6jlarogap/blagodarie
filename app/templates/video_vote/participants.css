@@ -1,0 +1,78 @@
+#vote-participants {
+  box-sizing: border-box;
+  color: #17212b;
+  background: #fff;
+  border: 0;
+  width: 100%;
+  max-width: none;
+  height: 100%;
+  max-height: none;
+  padding: max(12px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right))
+    max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+}
+
+#vote-participants[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.vote-participants-controls,
+#vote-participants-segment:not([hidden]) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.vote-participants-controls h2 {
+  flex: 1 1 12rem;
+  font-size: 1.125rem;
+}
+
+#vote-participants button,
+#vote-participants select,
+#vote-participants input,
+#vote-participants-open {
+  min-height: 48px;
+}
+
+#vote-participants input {
+  width: 6rem;
+}
+
+#vote-participants [aria-pressed="true"] {
+  background: #2481cc;
+  color: #fff;
+}
+
+#vote-participants-visual {
+  flex: 1 0 12rem;
+  min-height: 12rem;
+  display: grid;
+  place-items: center;
+  background: #f0f6fa;
+  border: 1px solid #d5e0e8;
+}
+
+#vote-participants-visual svg {
+  width: 100%;
+  height: 100%;
+  max-height: 60vh;
+}
+
+#vote-participants-visual .vote-participants-map-canvas {
+  width: 100%;
+  height: 100%;
+  min-height: 12rem;
+}
+
+#vote-participants .leaflet-control-zoom a {
+  width: 48px;
+  height: 48px;
+  line-height: 48px;
+}
+
+#vote-participants-list {
+  max-height: 20vh;
+  overflow: auto;
+}

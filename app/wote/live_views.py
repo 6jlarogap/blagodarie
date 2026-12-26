@@ -21,7 +21,7 @@ from django.views.decorators.http import require_GET, require_http_methods, requ
 from users.views import ApiAuthTelegram, ServiceException
 
 from .live_events import publish_event_change
-from .live_models import LiveVote, LiveVoteEvent
+from .live_models import LiveVote, LiveVoteEvent, LiveVoteRecordingConsent
 
 
 def telegram_user_id(init_data):
@@ -75,7 +75,13 @@ def event_status(event):
     return "pending"
 
 
-def snapshot(event, telegram_id, now):
+def snapshot(event, telegram_id, now, *, include_public_id=False):
+    recording = bool(event.youtube_id and not event.youtube_live)
+    if recording and not LiveVoteRecordingConsent.objects.filter(telegram_id=telegram_id, consent=True).exists():
+        data = {"recording_consent_required": True}
+        if include_public_id:
+            data["public_id"] = event.public_id
+        return JsonResponse(data)
     is_host = event.host_telegram_id is not None and event.host_telegram_id == telegram_id
     return JsonResponse({
         "public_id": event.public_id,
@@ -95,6 +101,7 @@ def snapshot(event, telegram_id, now):
         "recording_offset_seconds": event.recording_offset_seconds if is_host else None,
         "revision": event.revision,
         "is_host": is_host,
+        "recording_display_consent": recording,
     })
 
 
@@ -111,6 +118,14 @@ def event_endpoint(view):
             event = LiveVoteEvent.objects.select_for_update().filter(public_id=public_id).first()
             if event is None:
                 return error("event_not_found", 404)
+            if (
+                event.youtube_id and not event.youtube_live and
+                view.__name__ not in {"event_snapshot", "recording_consent"} and
+                not LiveVoteRecordingConsent.objects.select_for_update().filter(
+                    telegram_id=telegram_id, consent=True,
+                ).exists()
+            ):
+                return error("recording_display_consent_required", 403)
             return view(request, event, telegram_id, now, **kwargs)
 
     return authenticated
@@ -144,7 +159,7 @@ def create_event(request):
     event = LiveVoteEvent.objects.create(
         host_telegram_id=telegram_id, youtube_id=youtube_id, youtube_live=youtube_live,
     )
-    response = snapshot(event, telegram_id, timezone.now())
+    response = snapshot(event, telegram_id, timezone.now(), include_public_id=True)
     response.status_code = 201
     return response
 
@@ -228,6 +243,8 @@ def event_snapshot(request, event, telegram_id, now):
 def start_event(request, event, telegram_id, now):
     if telegram_id != event.host_telegram_id:
         return error("host_required", 403)
+    if event.youtube_id and not event.youtube_live:
+        return error("recording_has_no_start_or_stop", 409)
     if event.ends_at is not None:
         return error("event_closed", 409)
     if event.starts_at is None:
@@ -241,6 +258,8 @@ def start_event(request, event, telegram_id, now):
 def close_event(request, event, telegram_id, now):
     if telegram_id != event.host_telegram_id:
         return error("host_required", 403)
+    if event.youtube_id and not event.youtube_live:
+        return error("recording_has_no_start_or_stop", 409)
     if event.starts_at is None or now < event.starts_at:
         return error("event_not_started", 409)
     if event.ends_at is None:
@@ -251,8 +270,23 @@ def close_event(request, event, telegram_id, now):
 
 @event_endpoint
 @require_POST
+def recording_consent(request, event, telegram_id, now):
+    if not event.youtube_id or event.youtube_live:
+        return error("recording_required", 409)
+    consent = json_object(request).get("consent")
+    if type(consent) is not bool:
+        return error("invalid_consent")
+    LiveVoteRecordingConsent.objects.update_or_create(telegram_id=telegram_id, defaults={"consent": consent})
+    return snapshot(event, telegram_id, now)
+
+
+@event_endpoint
+@require_POST
 def cast_vote(request, event, telegram_id, now):
-    if event.starts_at is None or event.ends_at is not None or now < event.starts_at:
+    recording = bool(event.youtube_id and not event.youtube_live)
+    if event.ends_at is not None or (
+        not recording and (event.starts_at is None or now < event.starts_at)
+    ):
         return error("event_not_live", 409)
     body = json_object(request)
     choice = body.get("choice")
@@ -261,7 +295,7 @@ def cast_vote(request, event, telegram_id, now):
     position = body.get("position_seconds")
     if "position_seconds" in body and (type(position) is not int or not 0 <= position <= 2**31 - 1):
         return error("invalid_position_seconds")
-    if event.youtube_id and not event.youtube_live:
+    if recording:
         if position is None:
             return error("position_seconds_required")
         second = position
@@ -271,12 +305,15 @@ def cast_vote(request, event, telegram_id, now):
         position = None
     vote, created = LiveVote.objects.get_or_create(
         event=event, second=second, telegram_id=telegram_id,
-        defaults={"choice": choice, "position_seconds": position},
+        defaults={"choice": choice, "position_seconds": position, "recording_display_approved": recording},
     )
-    if not created and (vote.choice != choice or vote.position_seconds != position):
+    if not created and (
+        vote.choice != choice or vote.position_seconds != position or (recording and not vote.recording_display_approved)
+    ):
         vote.choice = choice
         vote.position_seconds = position
-        vote.save(update_fields=["choice", "position_seconds"])
+        vote.recording_display_approved = recording
+        vote.save(update_fields=["choice", "position_seconds", "recording_display_approved"])
         created = True
     if created:
         update_event(event, [], second)
@@ -286,10 +323,11 @@ def cast_vote(request, event, telegram_id, now):
 @event_endpoint
 @require_http_methods(["DELETE"])
 def cancel_vote(request, event, telegram_id, now, second):
-    if event.starts_at is None or event.ends_at is not None:
+    recording = bool(event.youtube_id and not event.youtube_live)
+    if event.ends_at is not None or (not recording and event.starts_at is None):
         return error("event_not_live", 409)
     if second > 2**31 - 1 or (
-        (not event.youtube_id or event.youtube_live) and second > (now - event.starts_at).total_seconds()
+        not recording and second > (now - event.starts_at).total_seconds()
     ):
         return error("invalid_second")
     deleted, _ = LiveVote.objects.filter(event=event, second=second, telegram_id=telegram_id).delete()
@@ -307,7 +345,7 @@ def finite_number(value):
 def import_transcript(request, event, telegram_id, now):
     if telegram_id != event.host_telegram_id:
         return error("host_required", 403)
-    if event.ends_at is None:
+    if event.ends_at is None and (not event.youtube_id or event.youtube_live):
         return error("event_not_closed", 409)
     body = json_object(request)
     offset = body.get("recording_offset_seconds")

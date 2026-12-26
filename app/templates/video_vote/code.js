@@ -57,18 +57,24 @@
     return Boolean(snapshot?.youtube_id && !snapshot.youtube_live);
   }
 
+  let seekTarget = null;
   function videoPosition() {
     if (!playerReady) return undefined;
     let time;
     try {
+      if (isRecording() && ![-1, 0, 1, 2, 5].includes(player.getPlayerState())) return undefined;
       time = player.getCurrentTime();
     } catch {
       showPlayerUnavailable(false);
       return undefined;
     }
-    return Number.isFinite(time) && time >= 0 && Math.floor(time) <= 2147483647
-      ? Math.floor(time)
-      : undefined;
+    if (!Number.isFinite(time) || time < 0 || Math.floor(time) > 2147483647) return undefined;
+    const second = Math.floor(time);
+    if (seekTarget !== null) {
+      if (second !== seekTarget) return undefined;
+      seekTarget = null;
+    }
+    return second;
   }
 
   function showVideo(videoId) {
@@ -91,7 +97,7 @@
     showPlayerUnavailable = unavailable;
 
     function createPlayer() {
-      if (!warning.hidden) return;
+      if (!warning.hidden || !snapshot?.youtube_id) return;
       const embed = new URL(`https://www.youtube.com/embed/${videoId}`);
       embed.search = new URLSearchParams({ enablejsapi: "1", playsinline: "1", origin: window.location.origin });
       const iframe = document.createElement("iframe");
@@ -110,6 +116,7 @@
               playerReady = true;
               draw(true);
             },
+            onStateChange() { draw(true); },
             onError: unavailable,
           },
         });
@@ -205,10 +212,14 @@
   }
 
   function draw(force = false) {
+    if (snapshot?.recording_consent_required) return;
     const recording = isRecording();
     const position = recording ? videoPosition() : undefined;
-    const second = recording ? position ?? 0 : elapsedSecond();
-    if (!force && second === renderedSecond && position === renderedPosition) return;
+    const second = recording ? position ?? latestRecordedVote : elapsedSecond();
+    const duration = recording && playerReady ? player.getDuration() : 0;
+    const durationSecond = Number.isFinite(duration) && duration > 0 ? Math.floor(duration) : 0;
+    if (!force && second === renderedSecond && position === renderedPosition &&
+        (!recording || history.max === String(durationSecond))) return;
     renderedSecond = second;
     renderedPosition = position;
     const latestSecond = recording ? Math.max(second, latestRecordedVote) : second;
@@ -217,28 +228,39 @@
     const positionMissing = recording && position === undefined && historySecond === null;
     get("clock").textContent = positionMissing ? "—" : formatTime(selected);
     get("chart-title").textContent = historySecond === null ? "Последние 10 секунд" : "История голосов";
-    history.max = String(latestSecond);
-    history.value = String(selected);
+    const rangeEnd = recording ? durationSecond : latestSecond;
+    const rangePosition = recording ? seekTarget ?? position ?? 0 : selected;
+    history.max = String(rangeEnd);
+    history.value = String(rangePosition);
     history.setAttribute("aria-valuetext", get("clock").textContent);
-    history.disabled = latestSecond === 0;
-    get("earlier").disabled = selected === 0;
-    get("later").disabled = selected === latestSecond;
+    history.disabled = rangeEnd === 0;
+    get("earlier").disabled = history.disabled || rangePosition === 0;
+    get("later").disabled = history.disabled || rangePosition >= rangeEnd;
     get("live").disabled = historySecond === null;
     for (const button of voteButtons) button.disabled = !canVote(position);
-    const markedSecond = historySecond ?? (recording && marks.has(position) ? position : latestMark);
+    const markedSecond = historySecond ?? (recording ? position : latestMark);
     const mark = marks.get(markedSecond);
     get("mark").hidden = !mark;
     get("mark-label").textContent = mark ? `${formatTime(markedSecond)} · ${labels[mark]}` : "";
     get("cancel").dataset.second = markedSecond;
-    get("cancel").disabled = !mark || pendingVote || accessDenied;
+    get("cancel").disabled = !mark || pendingVote || accessDenied || (recording && snapshot?.status === "closed");
     get("host").hidden = !snapshot?.is_host;
-    get("start").hidden = snapshot?.status !== "pending";
-    get("close").hidden = snapshot?.status !== "live";
-    get("import").hidden = snapshot?.status !== "closed";
+    get("start").hidden = recording || snapshot?.status !== "pending";
+    get("close").hidden = recording || snapshot?.status !== "live";
+    get("import").hidden = !recording && snapshot?.status !== "closed";
+    get("recording-consent-toggle").hidden = !recording;
+    get("recording-consent-toggle").disabled = pendingVote || accessDenied;
+    get("recording-consent-toggle").textContent = snapshot?.recording_display_consent
+      ? "Отозвать согласие на показ" : "Разрешить показ профиля";
+    if (recording) {
+      const video = get("video");
+      const actions = get("choices").closest(".actions");
+      if (video.nextElementSibling !== actions) video.after(actions, get("vote-status"));
+    }
     for (const id of ["start", "close", "upload"]) get(id).disabled = pendingVote || accessDenied;
-    drawChart(positionMissing ? -1 : end);
+    drawChart(positionMissing && !counts.size ? -1 : end);
     const bucket = counts.get(selected);
-    get("chart-detail").textContent = snapshot?.starts_at && !positionMissing
+    get("chart-detail").textContent = (recording || snapshot?.starts_at) && (!positionMissing || counts.size)
       ? `${formatTime(selected)} · ${Object.entries(labels).map(([choice, label]) => `${label} ${bucket?.[choice] || 0}`).join(" · ")}`
       : "";
     if (positionMissing) get("transcript").hidden = true;
@@ -246,7 +268,19 @@
   }
 
   function browse(second) {
-    historySecond = Math.max(0, Math.min(second, Number(history.max)));
+    const target = Math.max(0, Math.min(second, Number(history.max)));
+    if (isRecording()) {
+      if (!playerReady || history.disabled) return;
+      seekTarget = target;
+      try {
+        player.seekTo(target, true);
+      } catch {
+        seekTarget = null;
+        showPlayerUnavailable(false);
+      }
+    } else {
+      historySecond = target;
+    }
     draw(true);
   }
 
@@ -275,15 +309,42 @@
     return response;
   }
 
+  let recordingConsentPrompted = false;
   function setSnapshot(data, receivedAt) {
     if (snapshot && (
       data.revision < snapshot.revision
       || (data.revision === snapshot.revision && Date.parse(data.server_now) < Date.parse(snapshot.server_now))
     )) return;
     lastSnapshotAt = performance.now();
+    if (!snapshot) window.liveVoteParticipants?.initialize(query => request("participants/" + query));
+    if ((data.recording_consent_required || snapshot?.recording_consent_required) && receivedAt < asOf) return;
+    get("panel").hidden = !!data.recording_consent_required;
+    get("recording-consent-entry").hidden = !data.recording_consent_required;
+    if (data.recording_consent_required) {
+      if (snapshot?.youtube_id) {
+        playerReady = false;
+        seekTarget = null;
+        clearTimeout(playerDeadline);
+        player?.destroy?.();
+        player = null;
+        get("video-frame").replaceChildren();
+      }
+      snapshot = data;
+      asOf = receivedAt;
+      window.liveVoteParticipants?.setAvailable(false);
+      if (!recordingConsentPrompted) {
+        recordingConsentPrompted = true;
+        get("recording-consent").showModal();
+      }
+      return;
+    }
     const showPlayer = data.youtube_id && !snapshot?.youtube_id;
     snapshot = data;
     asOf = receivedAt;
+    if (get("recording-consent").open) get("recording-consent").close();
+    window.liveVoteParticipants?.setAvailable(isRecording() && snapshot.recording_display_consent === true);
+    window.liveVoteParticipants?.refresh();
+    if (isRecording()) voteNoticeAccepted = true;
     counts = new Map(data.counts.map(({ second, yes, no, unclear }) => [second, { yes, no, unclear }]));
     marks = new Map(data.marks.map(({ second, choice }) => [second, choice]));
     latestMark = data.marks.reduce((latest, mark) => Math.max(latest, mark.second), -1);
@@ -299,7 +360,8 @@
       }
       showVideo(data.youtube_id);
     }
-    notice.textContent = { pending: "Ожидаем начала голосования.", live: "", closed: "Голосование завершено." }[data.status];
+    notice.textContent = data.status === "closed" ? "Голосование завершено."
+      : isRecording() || data.status === "live" ? "" : "Ожидаем начала голосования.";
     draw(true);
   }
 
@@ -358,8 +420,29 @@
   let choiceToConfirm = null;
 
   function canVote(position) {
-    return !pendingVote && !accessDenied && snapshot?.status === "live" && (!isRecording() || position !== undefined);
+    if (pendingVote || accessDenied || !snapshot) return false;
+    if (!isRecording()) return snapshot.status === "live";
+    return snapshot.status !== "closed" && snapshot.recording_display_consent && position !== undefined;
   }
+
+  function setRecordingConsent(consent) {
+    changeEvent("recording-consent/", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ consent }),
+    }, consent ? "Согласие сохранено." : "Согласие отозвано.");
+  }
+
+  get("recording-consent-confirm").addEventListener("click", () => {
+    get("recording-consent").close();
+    setRecordingConsent(true);
+  });
+  get("recording-consent-cancel").addEventListener("click", () => get("recording-consent").close());
+  get("recording-consent-open").addEventListener("click", () => get("recording-consent").showModal());
+  get("recording-consent-toggle").addEventListener("click", () => {
+    if (snapshot?.recording_display_consent) setRecordingConsent(false);
+    else get("recording-consent").showModal();
+  });
 
   function castVote(choice, position_seconds) {
     changeEvent("votes/", {
@@ -439,7 +522,8 @@
   });
 
   function connect() {
-    if (document.hidden || accessDenied || !snapshot || socket || performance.now() < retrySocketAt) return;
+    if (document.hidden || accessDenied || !snapshot || snapshot.recording_consent_required ||
+        isRecording() || socket || performance.now() < retrySocketAt) return;
     const url = new URL("/api/group/map/live/", window.location.origin);
     url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
     const connection = new WebSocket(url);

@@ -5,7 +5,11 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="referrer" content="no-referrer">
   <title>Голосование по видео</title>
-  <style>{% include "video_vote/style.css" %}</style>
+  <style>
+    {% include "video_vote/style.css" %}
+    {% include "video_vote/participants.css" %}
+    #panel[hidden] { display: none; }
+  </style>
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
   <script>
     if (new URLSearchParams(location.hash.slice(1)).has("tgWebAppData")) {
@@ -14,7 +18,18 @@
   </script>
 </head>
 <body>
-  <main>
+<section id="recording-consent-entry" hidden>
+  <button id="recording-consent-open" type="button">Разрешить показ профиля</button>
+</section>
+<dialog id="recording-consent" aria-labelledby="recording-consent-title" aria-describedby="recording-consent-copy">
+  <h2 id="recording-consent-title">Показ профиля</h2>
+  <p id="recording-consent-copy">Ваш голос сохраняется на секунде записи. Зрители видят общие итоги и ваш профиль в сфере. Профиль также виден на карте, если вы открыли своё местоположение. Другие зрители не видят ваши ответы. Согласие действует для всех записей, пока вы его не отзовёте. Чтобы обезличить профиль, отправьте боту команду /quit.</p>
+  <div class="vote-notice-actions">
+    <button id="recording-consent-cancel" type="button" autofocus>Не соглашаться</button>
+    <button id="recording-consent-confirm" type="button">Согласиться</button>
+  </div>
+</dialog>
+<main id="panel">
     <header>
       <h1>Голосование по видео</h1>
       <p id="connection" role="status">Подключаемся…</p>
@@ -58,9 +73,11 @@
         <button id="live" type="button" disabled>К эфиру</button>
       </div>
     </section>
-    <section class="actions" aria-labelledby="vote-title">
+  {% include "video_vote/participants.html" %}
+  <section class="actions" aria-labelledby="vote-title">
       <h2 id="vote-title">Ваш голос</h2>
-      <div class="choices" id="choices">
+    <button id="recording-consent-toggle" type="button" hidden>Отозвать согласие на показ</button>
+    <div class="choices" id="choices">
         <button class="yes" data-choice="yes" type="button" disabled>Да</button>
         <button class="no" data-choice="no" type="button" disabled>Нет</button>
         <button class="unclear" data-choice="unclear" type="button" disabled>Непонятно</button>
@@ -87,6 +104,7 @@
     </div>
   </dialog>
   {{ public_id|json_script:"event-id" }}
-  <script>{% include "video_vote/code.js" %}</script>
+<script>{% include "video_vote/participants.js" %}</script>
+<script>{% include "video_vote/code.js" %}</script>
 </body>
 </html>
