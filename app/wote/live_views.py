@@ -10,7 +10,8 @@ from functools import wraps
 
 from django.conf import settings
 from django.db import transaction
-from django.db.models import Count
+from django.db.models import CharField, Count, Exists, OuterRef
+from django.db.models.functions import Cast
 from django.http import JsonResponse
 from django.shortcuts import render
 from django.utils import timezone
@@ -18,6 +19,7 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET, require_http_methods, require_POST
 
+from users.models import Oauth
 from users.views import ApiAuthTelegram, ServiceException
 
 from .live_events import publish_event_change
@@ -48,7 +50,12 @@ def json_object(request):
 
 
 def live_counts(event, second=None):
-    votes = LiveVote.objects.filter(event=event)
+    telegram = Oauth.objects.filter(
+        provider=Oauth.PROVIDER_TELEGRAM,
+        user__is_active=True,
+        uid=Cast(OuterRef("telegram_id"), CharField()),
+    )
+    votes = LiveVote.objects.filter(Exists(telegram), event=event)
     buckets = {}
     if second is not None:
         buckets[second] = dict.fromkeys(LiveVote.Choice.values, 0)

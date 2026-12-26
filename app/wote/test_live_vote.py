@@ -6,10 +6,14 @@ from datetime import timedelta
 from unittest.mock import patch
 from urllib.parse import urlencode
 
+from django.contrib.auth import get_user_model
 from django.test import Client, TestCase, override_settings
 from django.utils import timezone
 
+from users.models import Oauth
+
 from .live_models import LiveVote
+from .live_views import live_counts
 
 
 TOKEN = "video-vote-test-token"
@@ -30,6 +34,10 @@ def init_data(user_id, token=TOKEN):
 @override_settings(ROOT_URLCONF="wote.urls", TELEGRAM_BOT_TOKEN=TOKEN)
 class LiveVoteTests(TestCase):
     def setUp(self):
+        self.host_user = get_user_model().objects.create_user(username="11")
+        self.viewer_user = get_user_model().objects.create_user(username="12")
+        for user in (self.host_user, self.viewer_user):
+            Oauth.objects.create(user=user, provider=Oauth.PROVIDER_TELEGRAM, uid=user.username)
         self.client = Client(enforce_csrf_checks=True)
         self.host = {"HTTP_X_TELEGRAM_INIT_DATA": init_data(11)}
         self.viewer = {"HTTP_X_TELEGRAM_INIT_DATA": init_data(12)}
@@ -63,6 +71,24 @@ class LiveVoteTests(TestCase):
         self.assertGreater(viewer["revision"], host["revision"])
         self.assertEqual(LiveVote.objects.count(), 1)
         self.assertEqual(self.client.get(self.event + "snapshot/", **self.host).json()["marks"], host["marks"])
+        remaining = LiveVote.objects.get()
+        LiveVote.objects.create(event=remaining.event, telegram_id=13, second=2, choice="no")
+        LiveVote.objects.create(event=remaining.event, telegram_id=12, second=3, choice="unclear")
+        viewer_only = [{"second": 3, "yes": 0, "no": 0, "unclear": 1}]
+        current = self.client.get(self.event + "snapshot/", **self.viewer).json()
+        self.assertEqual(current["counts"], viewer["counts"] + viewer_only)
+        self.host_user.is_active = False
+        self.host_user.save(update_fields=["is_active"])
+        disabled = self.client.get(self.event + "snapshot/", **self.viewer).json()
+        self.assertEqual(disabled["revision"], current["revision"])
+        self.assertEqual(disabled["counts"], viewer_only)
+        self.assertEqual(live_counts(remaining.event, 2), [{"second": 2, "yes": 0, "no": 0, "unclear": 0}])
+        self.host_user.is_active = True
+        self.host_user.save(update_fields=["is_active"])
+        restored = self.client.get(self.event + "snapshot/", **self.viewer).json()
+        self.assertEqual(restored["revision"], current["revision"])
+        self.assertEqual(restored["counts"], current["counts"])
+        self.assertEqual(LiveVote.objects.count(), 3)
 
     def test_transcript_requires_closed_event_and_host(self):
         self.assertEqual(
@@ -144,6 +170,17 @@ class LiveVoteTests(TestCase):
         remaining = LiveVote.objects.get()
         self.assertEqual(remaining.position_seconds, 0)
         self.assertTrue(remaining.recording_display_approved)
+        self.assertEqual(undone.json()["counts"], [{"second": 0, "yes": 0, "no": 0, "unclear": 1}])
+        self.viewer_user.is_active = False
+        self.viewer_user.save(update_fields=["is_active"])
+        disabled = self.client.get(event + "snapshot/", **self.host).json()
+        self.assertEqual(disabled["revision"], undone.json()["revision"])
+        self.assertEqual(disabled["counts"], [])
+        self.viewer_user.is_active = True
+        self.viewer_user.save(update_fields=["is_active"])
+        restored = self.client.get(event + "snapshot/", **self.host).json()
+        self.assertEqual(restored["revision"], disabled["revision"])
+        self.assertEqual(restored["counts"], undone.json()["counts"])
         revoked = self.post(event + "recording-consent/", {"consent": False}, **self.viewer)
         self.assertEqual(revoked.json(), {"recording_consent_required": True})
         self.assertEqual(self.client.get(other_event + "snapshot/", **self.viewer).json(), revoked.json())
