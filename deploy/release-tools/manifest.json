@@ -1,9 +1,9 @@
 {
   "files": {
-    "deploy/full-release.py": "11eb67faea80a602f3dfa5ad5a51c5f2e32996715356552fd0bfc31f07e4b8ea",
+    "deploy/full-release.py": "6fee426a039080f16f4876cf98e18496f34ece3f9a9975aa7dbbd54f810abe47",
     "deploy/miniapp-release.json": "bd198dc9e9ade2a04acc4eb373fe1f7284a9e0995837651ae412a01696ab8c11",
     "deploy/miniapp-release.py": "0cbf7c80ff7774f944ee932ab47e80d2cb210b088b7e88b37515b132ac8666b6",
     "deploy/nginx/miniapp-live.conf": "6aa7ec6654424f1aff3be7f3018d8ef4d0b9f65046e3e13bf5105f68b53fda18"
   },
-  "version": 2
+  "version": 3
 }
