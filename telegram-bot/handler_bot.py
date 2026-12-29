@@ -1704,7 +1704,7 @@ async def answer_youtube_message(message, youtube_id, youtube_link, *, offer_con
         from uuid import uuid4
         from aiogram.types.web_app_info import WebAppInfo
 
-        setup_url = f'{settings.API_HOST.rstrip("/")}/api/video-vote/setup/{uuid4()}/{youtube_id}/'
+        setup_url = f'https://api.doverabot.ru/api/video-vote/setup/{uuid4()}/{youtube_id}/'
         buttons.insert(0, [InlineKeyboardButton(
             text='Открыть пульт',
             web_app=WebAppInfo(url=setup_url),

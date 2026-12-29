@@ -2,7 +2,7 @@ import io
 import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from bot_test_harness import import_fresh, install_dependency_stubs
 
@@ -51,12 +51,15 @@ class VoteCardTests(unittest.IsolatedAsyncioTestCase):
         handler = import_fresh('handler_bot')
         youtube_link = "https://youtu.be/YTCcR93y3d0"
         message = FakeMessage(text=youtube_link)
+        launch_id = UUID('12345678-1234-4234-8234-123456789abc')
         with (
+            patch.object(handler.settings, "API_HOST", "http://blagodarie:8000"),
+            patch("uuid.uuid4", return_value=launch_id),
             patch.object(handler.settings, "VOTE_URL", "https://vote.example", create=True),
             patch.object(handler.settings, "GRAPH_HOST", "https://graph.example", create=True),
             patch.object(handler.settings, "MAP_HOST", "https://map.example", create=True),
-            patch.object(handler.Misc, "make_login_url"),
-            patch.object(handler.Misc, "make_launch_button"),
+            patch.object(handler.Misc, "make_login_url", return_value="https://graph.example/login"),
+            patch.object(handler.Misc, "make_mini_app_url", side_effect=lambda path: path),
             patch.object(handler.Misc, "api_request", new_callable=AsyncMock) as api,
         ):
             await handler.answer_youtube_message(
@@ -64,10 +67,14 @@ class VoteCardTests(unittest.IsolatedAsyncioTestCase):
             )
             await handler.answer_youtube_message(message, "YTCcR93y3d0", youtube_link)
         controls, legacy = (reply.reply_markup.inline_keyboard for reply in message.replies)
-        self.assertEqual(len(controls), len(legacy) + 1)
-        self.assertRegex(
+        self.assertEqual(sum(map(len, legacy)), 3)
+        self.assertEqual(
+            [[vars(button) for button in row] for row in controls[1:]],
+            [[vars(button) for button in row] for row in legacy],
+        )
+        self.assertEqual(
             controls[0][0].kwargs["web_app"]["url"],
-            r"^https://[^/]+/api/video-vote/setup/[0-9a-f-]{36}/YTCcR93y3d0/$",
+            f"https://api.doverabot.ru/api/video-vote/setup/{launch_id}/YTCcR93y3d0/",
         )
         api.assert_not_awaited()
 
