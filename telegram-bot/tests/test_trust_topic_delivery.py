@@ -27,7 +27,7 @@ def load_handler():
 class TrustTopicDeliveryTests(IsolatedAsyncioTestCase):
     def setUp(self):
         self.module = load_handler()
-        self.chat = SimpleNamespace(id=-10012345, type='supergroup', username=None, is_forum=True)
+        self.chat = SimpleNamespace(id=-10012345, type='supergroup', username=None, is_forum=True, title='Test forum')
         self.topic = dict(chat_id=self.chat.id, thread_id=41, enabled=True, suspended=False, access_lost=False, revision=1)
         self.bot = SimpleNamespace(
             me=AsyncMock(return_value=SimpleNamespace(username='trustbot')),
@@ -170,15 +170,16 @@ class TrustTopicDeliveryTests(IsolatedAsyncioTestCase):
         self.assertIsNone(await self.module.owned_forum(self.bot, self.chat.id, 14))
 
     async def test_setup_warns_when_bot_cannot_read_ordinary_messages(self):
+        self.chat.title = 'Test & <forum>'
         self.bot.me.return_value = SimpleNamespace(id=20, can_read_all_group_messages=False)
         self.bot.get_chat_member.return_value = SimpleNamespace(status='member')
         message = self.message(answer=AsyncMock())
         await self.module.save_topic(message, self.chat, 14, 41)
         message.answer.assert_awaited_once()
-        self.assertIn('видит только часть сообщений', message.answer.await_args.args[0])
-        forum_button = message.answer.await_args.kwargs['reply_markup'].inline_keyboard[0][0]
-        self.assertEqual(forum_button.text, 'Открыть форум')
-        self.assertEqual(forum_button.url, 'https://t.me/c/12345/1')
+        reply = message.answer.await_args.args[0]
+        self.assertIn('видит только часть сообщений', reply)
+        self.assertIn('Найдите группу «Test &amp; &lt;forum&gt;» в списке чатов.', reply)
+        self.assertIsNone(message.answer.await_args.kwargs.get('reply_markup'))
         self.module.trust_api.assert_not_called()
 
     def settings_callback(self):
@@ -205,9 +206,8 @@ class TrustTopicDeliveryTests(IsolatedAsyncioTestCase):
                 self.assertIn('администратором форума', reply)
                 self.assertIn('Управление темами', reply)
                 self.assertIn('/trust_topic', reply)
-                forum_button = callback.message.answer.await_args.kwargs['reply_markup'].inline_keyboard[0][0]
-                self.assertEqual(forum_button.text, 'Открыть форум')
-                self.assertEqual(forum_button.url, 'https://t.me/c/12345/1')
+                self.assertIn('Найдите группу «Test forum» в списке чатов.', reply)
+                self.assertIsNone(callback.message.answer.await_args.kwargs.get('reply_markup'))
                 self.bot.create_forum_topic.assert_not_awaited()
                 self.module.trust_api.assert_not_called()
 
@@ -223,11 +223,11 @@ class TrustTopicDeliveryTests(IsolatedAsyncioTestCase):
                 callback = self.settings_callback()
                 await self.module.trust_topic_setting(callback, SimpleNamespace(clear=AsyncMock()))
                 callback.message.answer.assert_awaited_once()
-                self.assertIn(expected, callback.message.answer.await_args.args[0])
+                reply = callback.message.answer.await_args.args[0]
+                self.assertIn(expected, reply)
                 if isinstance(error, self.module.TelegramForbiddenError):
-                    forum_button = callback.message.answer.await_args.kwargs['reply_markup'].inline_keyboard[0][0]
-                    self.assertEqual(forum_button.text, 'Открыть форум')
-                    self.assertEqual(forum_button.url, 'https://t.me/c/12345/1')
+                    self.assertIn('Найдите группу «Test forum» в списке чатов.', reply)
+                    self.assertIsNone(callback.message.answer.await_args.kwargs.get('reply_markup'))
                 self.bot.create_forum_topic.assert_not_awaited()
                 self.module.trust_api.assert_not_called()
 
@@ -248,9 +248,8 @@ class TrustTopicDeliveryTests(IsolatedAsyncioTestCase):
         self.assertIn('администратором форума', reply)
         self.assertIn('Управление темами', reply)
         self.assertIn('/trust_topic', reply)
-        forum_button = callback.message.answer.await_args.kwargs['reply_markup'].inline_keyboard[0][0]
-        self.assertEqual(forum_button.text, 'Открыть форум')
-        self.assertEqual(forum_button.url, 'https://t.me/c/12345/1')
+        self.assertIn('Найдите группу «Test forum» в списке чатов.', reply)
+        self.assertIsNone(callback.message.answer.await_args.kwargs.get('reply_markup'))
         self.bot.create_forum_topic.assert_awaited_once_with(self.chat.id, 'Доверие')
         self.module.trust_api.assert_not_called()
 
@@ -293,6 +292,47 @@ class TrustTopicDeliveryTests(IsolatedAsyncioTestCase):
             'configure', chat_id=self.chat.id, owner_tg_id=14, thread_id=41,
         )
 
+    async def test_forum_root_links_use_username_or_existing_private_invite(self):
+        self.bot.me.return_value = SimpleNamespace(id=20)
+        public_forum = SimpleNamespace(
+            id=-10012345, type='supergroup', username='publicforum', is_forum=True,
+            title='Public forum', invite_link='https://example.invalid/fake-public-invite',
+        )
+        private_forum = SimpleNamespace(
+            id=-10012345, type='supergroup', username=None, is_forum=True,
+            title='Private forum', invite_link='https://example.invalid/fake-private-invite',
+        )
+        for chat, expected_url in (
+            (public_forum, 'https://t.me/publicforum'),
+            (private_forum, 'https://example.invalid/fake-private-invite'),
+        ):
+            with self.subTest(chat=chat.title):
+                self.bot.get_chat.return_value = chat
+                self.bot.get_chat_member.side_effect = [
+                    SimpleNamespace(status='creator'), SimpleNamespace(status='member'),
+                ]
+                callback = self.settings_callback()
+                await self.module.trust_topic_setting(callback, SimpleNamespace(clear=AsyncMock()))
+                callback.message.answer.assert_awaited_once()
+                forum_button = callback.message.answer.await_args.kwargs['reply_markup'].inline_keyboard[0][0]
+                self.assertEqual(forum_button.text, 'Открыть форум')
+                self.assertEqual(forum_button.url, expected_url)
+
+    async def test_create_topic_is_first_owner_action(self):
+        self.bot.get_chat_member.return_value = SimpleNamespace(status='creator')
+        message = SimpleNamespace(
+            chat_shared=SimpleNamespace(chat_id=self.chat.id), bot=self.bot,
+            from_user=self.actor, answer=AsyncMock(),
+        )
+
+        await self.module.trust_topic_selected(message)
+
+        action_markup = message.answer.await_args_list[1].kwargs['reply_markup']
+        self.assertEqual(
+            [row[0].text for row in action_markup.inline_keyboard],
+            ['Создать тему Доверие', 'Ссылка на сообщение в теме', 'Выключить карточки'],
+        )
+
     async def test_ambiguous_create_error_warns_before_retry(self):
         self.bot.me.return_value = SimpleNamespace(id=20)
         self.bot.get_chat_member.side_effect = [
@@ -309,9 +349,8 @@ class TrustTopicDeliveryTests(IsolatedAsyncioTestCase):
         self.assertIn('Проверьте темы форума', reply)
         self.assertIn('«Ссылка на сообщение в теме»', reply)
         self.assertIn('Повторяйте создание только если темы нет', reply)
-        forum_button = callback.message.answer.await_args.kwargs['reply_markup'].inline_keyboard[0][0]
-        self.assertEqual(forum_button.text, 'Открыть форум')
-        self.assertEqual(forum_button.url, 'https://t.me/c/12345/1')
+        self.assertIn('Найдите группу «Test forum» в списке чатов.', reply)
+        self.assertIsNone(callback.message.answer.await_args.kwargs.get('reply_markup'))
         self.bot.create_forum_topic.assert_awaited_once_with(self.chat.id, 'Доверие')
         self.module.trust_api.assert_not_called()
 
