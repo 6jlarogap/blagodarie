@@ -1,5 +1,6 @@
 import html
 import logging
+import re
 
 from aiogram import F, Router
 from aiogram.enums import ChatType
@@ -142,10 +143,17 @@ async def trust_topic_link_cancel_button(callback, state):
     await trust_topic_link_cancel(callback.message, state)
 
 
+@router.message(
+    TrustTopicSettings.link, F.chat.type == ChatType.PRIVATE, F.text,
+    lambda message: re.match(r'^/\S+', Misc.strip_text(message.text)),
+)
+async def trust_topic_link_command(message, state):
+    await state.clear()
+    await is_it_command(message, state)
+
+
 @router.message(TrustTopicSettings.link, F.chat.type == ChatType.PRIVATE, F.text)
 async def trust_topic_link(message, state):
-    if await is_it_command(message, state):
-        return
     chat_id = (await state.get_data())['trust_chat_id']
     chat = await owned_forum(message.bot, chat_id, message.from_user.id)
     if chat is None:

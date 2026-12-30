@@ -67,13 +67,21 @@ class TrustTopicDeliveryTests(IsolatedAsyncioTestCase):
         state.clear.assert_awaited_once_with()
         callback.answer.assert_awaited_once_with()
 
-    async def test_profile_command_interrupts_pending_link_before_forum_lookup(self):
+    async def test_commands_cancel_pending_link_before_starting_another_dialog(self):
         handler = load_handler()
-        message = SimpleNamespace(text='/ya')
-        state = SimpleNamespace()
-        with patch.object(handler, 'is_it_command', AsyncMock(return_value=True)) as command:
-            await handler.trust_topic_link(message, state)
-            command.assert_awaited_once_with(message, state)
+        for text in ('/ya', '/help', '/unknown'):
+            with self.subTest(text=text):
+                message = SimpleNamespace(text=text)
+                state = SimpleNamespace(clear=AsyncMock())
+
+                async def dispatch(command, context):
+                    context.clear.assert_awaited_once_with()
+                    context.next_dialog = command.text
+
+                with patch.object(handler, 'is_it_command', dispatch):
+                    await handler.trust_topic_link_command(message, state)
+                self.assertEqual(state.next_dialog, text)
+                state.clear.assert_awaited_once_with()
 
     async def test_trust_api_sends_configure_and_reserve_as_json(self):
         module = load_handler()
