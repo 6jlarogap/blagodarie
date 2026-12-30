@@ -67,6 +67,14 @@ class TrustTopicDeliveryTests(IsolatedAsyncioTestCase):
         state.clear.assert_awaited_once_with()
         callback.answer.assert_awaited_once_with()
 
+    async def test_profile_command_interrupts_pending_link_before_forum_lookup(self):
+        handler = load_handler()
+        message = SimpleNamespace(text='/ya')
+        state = SimpleNamespace()
+        with patch.object(handler, 'is_it_command', AsyncMock(return_value=True)) as command:
+            await handler.trust_topic_link(message, state)
+            command.assert_awaited_once_with(message, state)
+
     async def test_trust_api_sends_configure_and_reserve_as_json(self):
         module = load_handler()
         api_request = AsyncMock(side_effect=[

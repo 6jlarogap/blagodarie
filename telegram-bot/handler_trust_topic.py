@@ -12,7 +12,7 @@ from aiogram.types import (
 )
 
 from common import Misc
-from handler_bot import cmd_start
+from handler_bot import cmd_start, is_it_command
 import settings
 from trust_topic_links import linked_thread, message_link
 
@@ -144,6 +144,8 @@ async def trust_topic_link_cancel_button(callback, state):
 
 @router.message(TrustTopicSettings.link, F.chat.type == ChatType.PRIVATE, F.text)
 async def trust_topic_link(message, state):
+    if await is_it_command(message, state):
+        return
     chat_id = (await state.get_data())['trust_chat_id']
     chat = await owned_forum(message.bot, chat_id, message.from_user.id)
     if chat is None:
