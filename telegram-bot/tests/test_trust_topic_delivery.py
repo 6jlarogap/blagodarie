@@ -1,0 +1,164 @@
+import sys
+from types import ModuleType, SimpleNamespace
+from unittest import IsolatedAsyncioTestCase
+from unittest.mock import AsyncMock, patch
+
+from bot_test_harness import import_fresh, install_dependency_stubs
+
+
+def load_handler():
+    with patch.dict(sys.modules):
+        install_dependency_stubs()
+        exceptions = ModuleType('aiogram.exceptions')
+        exceptions.__dict__.update(sys.modules['aiogram.exceptions'].__dict__)
+        exceptions.TelegramRetryAfter = type('TelegramRetryAfter', (exceptions.TelegramAPIError,), {})
+        sys.modules['aiogram.exceptions'] = exceptions
+        types = ModuleType('aiogram.types')
+        types.__dict__.update(sys.modules['aiogram.types'].__dict__)
+        for name in ('KeyboardButton', 'KeyboardButtonRequestChat', 'ReplyKeyboardMarkup', 'ReplyKeyboardRemove'):
+            setattr(types, name, SimpleNamespace)
+        sys.modules['aiogram.types'] = types
+        module = import_fresh('handler_trust_topic')
+    module.Misc = SimpleNamespace(post_tg_user=AsyncMock())
+    return module
+
+
+class TrustTopicDeliveryTests(IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.module = load_handler()
+        self.chat = SimpleNamespace(id=-10012345, type='supergroup', username=None, is_forum=True)
+        self.topic = dict(chat_id=self.chat.id, thread_id=41, enabled=True, suspended=False, access_lost=False, revision=1)
+        self.bot = SimpleNamespace(
+            me=AsyncMock(return_value=SimpleNamespace(username='trustbot')),
+            send_message=AsyncMock(return_value=SimpleNamespace(message_thread_id=41)),
+            get_chat=AsyncMock(return_value=self.chat), get_chat_member=AsyncMock(),
+        )
+        self.actor = SimpleNamespace(id=14, is_bot=False, full_name='Отправитель')
+        self.origin = SimpleNamespace(id=15, is_bot=False, full_name='Автор')
+        self.seen = set()
+        self.module.trust_api = AsyncMock(side_effect=self.api)
+        self.module.Misc.post_tg_user.side_effect = lambda person, **kwargs: (
+            200, {'uuid': str(person.id), 'trust_count': 11},
+        )
+
+    async def api(self, action, **data):
+        if action == 'get':
+            return self.topic
+        if action == 'reserve':
+            key = data['source_event'], data['profile_uuid']
+            if key not in self.seen:
+                self.seen.add(key)
+                return {'delivery_id': len(self.seen), 'thread_id': self.topic['thread_id']}
+        return {}
+
+    def message(self, **overrides):
+        return SimpleNamespace(**{
+            'bot': self.bot, 'chat': self.chat, 'from_user': self.actor, 'sender_chat': None,
+            'message_id': 99, 'message_thread_id': None, 'content_type': 'text', 'forward_origin': None,
+            'media_group_id': None, 'forum_topic_closed': None, 'forum_topic_reopened': None, **overrides,
+        })
+
+    def posted_ids(self):
+        calls = self.module.Misc.post_tg_user.await_args_list
+        self.assertTrue(all(call.kwargs == {'did_bot_start': False} for call in calls))
+        return [call.args[0].id for call in calls]
+
+    async def test_forwarded_author_and_sender_have_separate_cards(self):
+        forward = self.module.MessageOriginUser()
+        forward.sender_user = self.origin
+        await self.module.trust_topic_message(self.message(forward_origin=forward, message_thread_id=38))
+        self.assertEqual(self.posted_ids(), [14, 15])
+        for call in self.bot.send_message.await_args_list:
+            self.assertEqual(call.args[0], self.chat.id)
+            self.assertEqual(call.kwargs['message_thread_id'], 41)
+            self.assertNotIn('reply_parameters', call.kwargs)
+            self.assertNotIn('reply_to_message_id', call.kwargs)
+            source = call.kwargs['reply_markup'].inline_keyboard[0][1]
+            self.assertEqual((source.text, source.url), ('К сообщению', 'https://t.me/c/12345/38/99'))
+        self.assertEqual(self.bot.send_message.await_count, 2)
+
+    async def test_hidden_and_channel_origins_and_self_forward_keep_only_sender(self):
+        self_forward = self.module.MessageOriginUser()
+        self_forward.sender_user = self.actor
+        for message_id, origin in enumerate((SimpleNamespace(type='hidden_user'), SimpleNamespace(type='channel'),
+                                            self_forward), start=10):
+            await self.module.trust_topic_message(self.message(message_id=message_id, forward_origin=origin))
+        self.assertEqual(self.posted_ids(), [14, 14, 14])
+        self.assertEqual(self.bot.send_message.await_count, 3)
+
+    async def test_album_is_one_event_and_any_human_content_counts(self):
+        await self.module.trust_topic_message(self.message(content_type='photo', media_group_id='935'))
+        await self.module.trust_topic_message(self.message(content_type='photo', media_group_id='935', message_id=100))
+        await self.module.trust_topic_message(self.message(content_type='voice', message_id=101))
+        await self.module.trust_topic_message(self.message(content_type='sticker', message_id=102))
+        self.assertEqual(self.seen, {('a935', '14'), ('m101', '14'), ('m102', '14')})
+        self.assertEqual(self.bot.send_message.await_count, 3)
+
+    async def test_definite_topic_failure_and_uncertainty_never_fallback_or_resend(self):
+        for message_id, error in (
+            (100, self.module.TelegramBadRequest('message thread not found')),
+            (101, self.module.TelegramAPIError('network timeout')),
+            (102, self.module.TelegramRetryAfter('rate limited')),
+        ):
+            self.bot.send_message.side_effect = error
+            message = self.message(message_id=message_id)
+            await self.module.trust_topic_message(message)
+            await self.module.trust_topic_message(message)
+        self.assertEqual(self.bot.send_message.await_count, 3)
+        self.assertTrue(all(call.kwargs['message_thread_id'] == 41 for call in self.bot.send_message.await_args_list))
+        operations = self.module.trust_api.await_args_list
+        self.assertEqual(sum(call.args == ('finish',) and call.kwargs['sent'] == 0 for call in operations), 2)
+        self.assertEqual(sum(call.args == ('availability',) and call.kwargs['field'] == 'suspended' for call in operations), 1)
+
+    async def test_forbidden_delivery_suspends_access_and_finishes_refusal(self):
+        self.bot.send_message.side_effect = self.module.TelegramForbiddenError('bot is not a member')
+        await self.module.trust_topic_message(self.message())
+        self.module.trust_api.assert_any_await(
+            'availability', chat_id=self.chat.id, revision=1, field='access_lost', suspended=1,
+        )
+        self.module.trust_api.assert_any_await('finish', chat_id=self.chat.id, delivery_id=1, sent=0)
+        self.bot.send_message.assert_awaited_once()
+
+    async def test_no_delivery_for_nonhuman_disabled_or_target_thread(self):
+        await self.module.trust_topic_message(self.message(content_type='new_chat_members'))
+        await self.module.trust_topic_message(self.message(sender_chat=self.chat))
+        await self.module.trust_topic_message(self.message(from_user=SimpleNamespace(is_bot=True)))
+        self.module.trust_api.assert_not_called()
+        self.topic['enabled'] = False
+        await self.module.trust_topic_message(self.message())
+        self.module.trust_api.assert_awaited_once_with('get', chat_id=self.chat.id)
+        self.topic['enabled'] = True
+        await self.module.trust_topic_message(self.message(message_thread_id=41))
+        self.module.Misc.post_tg_user.assert_not_called()
+        self.bot.send_message.assert_not_called()
+
+    async def test_only_current_owner_of_forum_authorizes_settings(self):
+        self.bot.get_chat_member.side_effect = [SimpleNamespace(status='creator'), SimpleNamespace(status='administrator')]
+        self.assertIs(await self.module.owned_forum(self.bot, self.chat.id, 14), self.chat)
+        self.assertIsNone(await self.module.owned_forum(self.bot, self.chat.id, 14))
+
+    async def test_setup_warns_when_bot_cannot_read_ordinary_messages(self):
+        self.bot.me.return_value = SimpleNamespace(id=20, can_read_all_group_messages=False)
+        self.bot.get_chat_member.return_value = SimpleNamespace(status='member')
+        message = self.message(answer=AsyncMock())
+        await self.module.save_topic(message, self.chat.id, 14, 41)
+        message.answer.assert_awaited_once()
+        self.assertIn('видит только часть сообщений', message.answer.await_args.args[0])
+        self.module.trust_api.assert_not_called()
+
+    async def test_duplicate_callback_does_not_repeat_alert_or_repaint_card(self):
+        sent_card = SimpleNamespace(
+            reply_markup=self.module.card_keyboard('https://t.me/trustbot?start=15', '15', 'https://t.me/c/12345/99', 11),
+            edit_reply_markup=AsyncMock(),
+        )
+        callback = SimpleNamespace(
+            id='123', from_user=self.actor, data='ttv:15', answer=AsyncMock(), message=sent_card,
+        )
+        first = {'message': 'Вы доверяете. Автор', 'count': 12}
+        self.module.trust_api.side_effect = [first, {**first, 'duplicate': True}]
+        await self.module.trust_topic_vote(callback)
+        await self.module.trust_topic_vote(callback)
+        callback.answer.assert_awaited_once_with('Вы доверяете. Автор', show_alert=True)
+        sent_card.edit_reply_markup.assert_awaited_once()
+        keyboard = sent_card.edit_reply_markup.await_args.kwargs['reply_markup'].inline_keyboard
+        self.assertEqual(keyboard[1][0].text, 'Доверяю · 12')

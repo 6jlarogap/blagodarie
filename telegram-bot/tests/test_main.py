@@ -36,10 +36,13 @@ class MainLifecycleTests(unittest.IsolatedAsyncioTestCase):
         for name in (
             'handler_bot', 'handler_callbacks', 'handler_group', 'handler_offer',
             'handler_rental', 'handler_evening', 'handler_sympas', 'handler_relatives',
-            'handler_universal_offer', 'handler_service_booking',
+            'handler_universal_offer', 'handler_service_booking', 'handler_trust_topic',
         ):
             module = types.ModuleType(name)
             module.router = object()
+            if name == 'handler_trust_topic':
+                module.observe_trust_message = mock.AsyncMock()
+                module.observe_trust_membership = mock.AsyncMock()
             sys.modules[name] = module
 
         class Session:
@@ -59,6 +62,9 @@ class MainLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 self.delete_webhook_kwargs = kwargs
 
         class RuntimeDispatcher:
+            message = types.SimpleNamespace(outer_middleware=mock.Mock())
+            my_chat_member = types.SimpleNamespace(outer_middleware=mock.Mock())
+
             def include_routers(self, *_routers):
                 pass
 
@@ -94,7 +100,7 @@ class CommandMenuTests(unittest.IsolatedAsyncioTestCase):
             await main.register_personal_commands(bot)
         self.assertEqual(
             [c.command for c in menus['all_private_chats']],
-            ['ya', 'myoffers', 'bookings', 'requests', 'offers', 'videovote', 'groups'],
+            ['ya', 'myoffers', 'bookings', 'requests', 'offers', 'videovote', 'groups', 'trust_topic'],
         )
         self.assertEqual([c.command for c in menus['default']], ['ya'])
 

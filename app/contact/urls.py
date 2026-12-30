@@ -5,8 +5,11 @@ from django.conf import settings
 
 from . import views
 
+from .trust_topic_api import TrustTopicAPI
+
 urlpatterns = [
     re_path(r'^api/addoperation/?$', views.api_add_operation),
+    re_path(r'^api/bot/trust-topic/?$', TrustTopicAPI.as_view()),
     re_path(r'^api/getuseroperations/?$', views.api_get_user_operations),
     re_path(r'^api/cancel_thank/?$', views.api_cancel_thank),
 

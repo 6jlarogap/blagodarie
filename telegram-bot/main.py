@@ -57,7 +57,7 @@ async def register_personal_commands(bot):
         commands = await bot.get_my_commands(scope={'type': 'default'})
     additions = {'myoffers': 'Мои оферы', 'bookings': 'Мои заявки', 'requests': 'Заявки мне',
                  'offers': 'Карта предложений', 'videovote': 'Голосование по ходу эфира',
-                 'groups': 'Группы с ботом'}
+                 'groups': 'Группы с ботом', 'trust_topic': 'Настроить тему доверия'}
     merged = [command for command in commands if command.command not in additions]
     merged.extend({'command': command, 'description': description} for command, description in additions.items())
     await bot.set_my_commands(merged, scope=scope)
@@ -91,6 +91,7 @@ async def main_():
         from handler_evening import router as router_evening
         from handler_callbacks import router as router_callbacks
         from handler_group import router as router_group
+        from handler_trust_topic import observe_trust_membership, observe_trust_message, router as router_trust_topic
         from handler_offer import router as router_offer
         from handler_rental import router as router_rental
         from handler_universal_offer import router as router_universal_offer
@@ -112,7 +113,10 @@ async def main_():
         if schedule_start:
             scheduler.start()
 
+        dp.message.outer_middleware(observe_trust_message)
+        dp.my_chat_member.outer_middleware(observe_trust_membership)
         dp.include_routers(
+            router_trust_topic,
             router_universal_offer,
             router_service_booking,
             router_evening,

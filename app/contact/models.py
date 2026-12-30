@@ -6,6 +6,8 @@ from app.utils import Misc, ServiceException
 
 from django.conf import settings
 from django.db import models, connection, transaction
+
+from .trust_topic_models import TrustTopic, TrustTopicCallback, TrustTopicDelivery
 from django.utils.translation import gettext_lazy as _
 from django.db.models.query_utils import Q
 from django.contrib.postgres.fields import ArrayField
