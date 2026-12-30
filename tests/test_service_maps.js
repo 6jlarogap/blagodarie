@@ -1598,6 +1598,65 @@ async function groupTimeoutTest() {
   assert.match(page.get('mapStatus').textContent, /Не удалось/);
 }
 
+async function meetAuthWaitTest(succeeds) {
+  let timeout;
+  let resolveAuth;
+  let authCalls = 0;
+  let mounts = 0;
+  const calls = [];
+  const page = makePage('?dating=1', async (url, options = {}) => {
+    calls.push(new URL(url).pathname);
+    assert.equal(options.method || 'GET', 'GET');
+    return {ok: true, data: {latitude: null, longitude: null}};
+  });
+  page.window.check_auth = (redirect, fresh) => {
+    assert.equal(redirect, false);
+    assert.equal(fresh, false);
+    authCalls += 1;
+    return new Promise(resolve => { resolveAuth = resolve; });
+  };
+  page.window.setTimeout = (callback, milliseconds) => {
+    assert.equal(milliseconds, 30000);
+    timeout = callback;
+    return 1;
+  };
+  page.window.get_telegram_auth_stage = () => 'request';
+  page.window.get_telegram_auth_diagnostics = () => 'Запрос: ожидает ответ';
+  page.window.datingGame = {mount() { mounts += 1; return () => {}; }};
+
+  const loading = page.start();
+  const progress = page.get('groupLoadProgress');
+  const info = page.get('profilePointInfo');
+  timeout();
+  assert.equal(progress.hidden, false);
+  assert.match(progress.textContent, /auth_timeout_request/);
+  assert.ok(progress.textContent.includes('/meet'));
+  assert.equal(page.get('profilePointMenu').hidden, false);
+  const notice = info.firstChild;
+  assert.equal(notice.children[1].className, 'map-error-body');
+  assert.equal(notice.children[1].lastChild.textContent, 'Запрос: ожидает ответ');
+  assert.equal(mounts, 0);
+  assert.deepEqual(calls, []);
+
+  page.window.get_telegram_auth_diagnostics = () => 'Запрос: завершён';
+  page.window.telegram_web_app_auth_error = 'auth_network_error';
+  resolveAuth(succeeds ? {auth_token: 'token', user_uuid: 'viewer-uuid'} : null);
+  await loading;
+  assert.equal(authCalls, 1);
+  assert.equal(progress.hidden, true);
+  assert.ok(!info.children.includes(notice));
+  assert.ok(!info.textContent.includes('auth_timeout_request'));
+  assert.equal(mounts, succeeds ? 1 : 0);
+  if (succeeds) {
+    assert.deepEqual(calls, ['/api/profile']);
+  } else {
+    assert.deepEqual(calls, []);
+    assert.equal(page.get('profilePointMenu').hidden, false);
+    assert.match(info.textContent, /auth_network_error/);
+    assert.equal(info.children[1].lastChild.textContent, 'Запрос: завершён');
+  }
+}
+
 async function groupAuthTimeoutTest(sdkAvailable = true, stage = null) {
   let timeout;
   const calls = [];
@@ -1772,6 +1831,8 @@ async function groupMapTest() {
   await groupLegacyOfferTest();
   await groupProgressTest();
   await groupTimeoutTest();
+  await meetAuthWaitTest(true);
+  await meetAuthWaitTest(false);
   await groupAuthTimeoutTest();
   await groupAuthTimeoutTest(false);
   for (const stage of ['sdk', 'request', 'body', 'redeem', 'secret']) await groupAuthTimeoutTest(true, stage);

@@ -2651,6 +2651,41 @@
     connectAll();
   }
 
+  function appendGroupAuthDiagnostics(target) {
+    if (typeof window.get_telegram_auth_diagnostics === 'function') {
+      var diagnostics = document.createElement('pre');
+      diagnostics.textContent = window.get_telegram_auth_diagnostics();
+      diagnostics.style.whiteSpace = 'pre-wrap';
+      diagnostics.style.overflowWrap = 'anywhere';
+      target.appendChild(diagnostics);
+    }
+    appendMapErrorCopy(target);
+  }
+
+  async function waitForMeetAuth() {
+    var auth = window.check_auth(false, false);
+    var progress = el.groupLoadProgress;
+    var loading = progress.textContent;
+    var notice;
+    var timer = window.setTimeout(function () {
+      var stage = window.get_telegram_auth_stage?.();
+      var code = /^(sdk|request|body|redeem)$/.test(stage) ? 'auth_timeout_' + stage : 'auth_timeout';
+      progress.textContent = 'Ещё ждём входа через Telegram (' + code +
+        '). Можно подождать или закрыть мини-приложение и открыть его из новой команды /meet.';
+      notice = document.createElement('div');
+      notice.textContent = code;
+      appendGroupAuthDiagnostics(notice);
+      el.profilePointInfo.appendChild(notice);
+    }, 30000);
+    try {
+      return await auth;
+    } finally {
+      window.clearTimeout(timer);
+      progress.textContent = loading;
+      if (notice) notice.remove();
+    }
+  }
+
   async function initGroupMode(chatId, groupCard = false, datingStartParam) {
     var personalEntry = !groupCard && !chatId;
     var entryParams = new URLSearchParams(window.location.search);
@@ -2672,7 +2707,8 @@
     el.groupLoadProgress.hidden = false;
     el.groupLoadProgress.textContent = 'Авторизация в Telegram…';
     var authTimer, authTimedOut = false;
-    var authPromise = Promise.race([window.check_auth(false, !datingStartParam), new Promise(function (_, reject) { authTimer = window.setTimeout(function () { authTimedOut = true; reject(new Error('timeout')); }, 30000); })]);
+    var authPromise = datingStartParam === '1' ? waitForMeetAuth() :
+      Promise.race([window.check_auth(false, !datingStartParam), new Promise(function (_, reject) { authTimer = window.setTimeout(function () { authTimedOut = true; reject(new Error('timeout')); }, 30000); })]);
     el.mapMenuButton.hidden = true;
     el.profilePointControl.hidden = false;
     el.profilePointMenu.hidden = false;
@@ -4038,7 +4074,7 @@
     chatId = state.groupChatId = (groupCard || chatId) && auth ? auth.group_map_source || '' : '';
     var hasSource = Boolean(chatId || state.groupChatInstance);
     el.groupEvening.hidden = !auth || !auth.auth_token;
-    if (datingStartParam) {
+    if (datingStartParam && (datingStartParam !== '1' || (auth && auth.auth_token && auth.user_uuid))) {
       el.groupDating.hidden = false;
       el.groupDating.click();
     }
@@ -4197,14 +4233,7 @@
           authCode + '). Закройте мини-приложение и откройте карту заново из Telegram.'
         : sharedEveningEvent ? 'Откройте ссылку на встречу в Telegram, чтобы увидеть его карточку.'
           : 'Откройте карту из Telegram, чтобы изменить личную точку.');
-      if (typeof window.get_telegram_auth_diagnostics === 'function') {
-        var diagnostics = document.createElement('pre');
-        diagnostics.textContent = window.get_telegram_auth_diagnostics();
-        diagnostics.style.whiteSpace = 'pre-wrap';
-        diagnostics.style.overflowWrap = 'anywhere';
-        el.profilePointInfo.appendChild(diagnostics);
-      }
-      appendMapErrorCopy(el.profilePointInfo);
+      appendGroupAuthDiagnostics(el.profilePointInfo);
       if (!state.profilePointMenuOpen) el.profilePointButton.click();
     }
     var profileLoaded = await profilePromise;
