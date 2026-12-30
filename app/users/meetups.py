@@ -111,6 +111,64 @@ def notify_owners(event_ids):
             user=event.owner,
         )
 
+def go_candidate_query(actor, events, visible_event_ids, hidden_ids, enforce_radius):
+    candidates = events.filter(pk__in=visible_event_ids, enabled=True).exclude(
+        owner_id__in=hidden_ids,
+    ).exclude(meetupplacemark__in=MeetupPlaceMark.objects.filter(user=actor, excluded=True))
+    if enforce_radius:
+        candidates = candidates.filter(latitude__range=(-90, 90), longitude__range=(-180, 180))
+    return candidates
+
+
+def go_eligibility(actor, candidates, hidden_ids, center):
+    if center is not None:
+        candidates = [candidate for candidate in candidates if within_go_radius(center, candidate)]
+    now = timezone.now()
+    traces = list(current_meetup_assignments().filter(
+        event__in=candidates, assigned_at__gt=now - timedelta(hours=4),
+    ).filter(
+        Q(event__moved_at__isnull=True) | Q(assigned_at__gte=F('event__moved_at')),
+    ).exclude(
+        user=actor,
+    ).values_list('event_id', 'user_id', 'assigned_at'))
+    people = {person_id for _, person_id, _ in traces}
+    marks = {}
+    for mark in MeetupPersonMark.objects.filter(
+        Q(user=actor, target_id__in=people) | Q(target=actor, user_id__in=people),
+    ).values('user_id', 'target_id', 'meet', 'excluded'):
+        outgoing = mark['user_id'] == actor.pk
+        person_id = mark['target_id'] if outgoing else mark['user_id']
+        marks.setdefault(person_id, [{}, {}])[0 if outgoing else 1] = mark
+    excluded_people = {
+        person_id for person_id, (outgoing, incoming) in marks.items()
+        if outgoing.get('excluded') or incoming.get('excluded')
+    }
+    blocked = {
+        event_id for event_id, person_id, _ in traces
+        if person_id in hidden_ids or person_id in excluded_people
+    }
+    candidates = [candidate for candidate in candidates if candidate.pk not in blocked]
+    history = dict(MeetupSuggestion.objects.filter(
+        user=actor, event__in=candidates,
+    ).values_list('event_id', 'suggested_at'))
+    if candidates:
+        oldest = min((candidate.pk in history, history.get(candidate.pk)) for candidate in candidates)
+        candidates = [
+            candidate for candidate in candidates
+            if (candidate.pk in history, history.get(candidate.pk)) == oldest
+        ]
+    liked_ids = set(MeetupPlaceMark.objects.filter(
+        user=actor, event__in=candidates, liked=True,
+    ).values_list('event_id', flat=True))
+    candidates = [candidate for candidate in candidates if candidate.pk in liked_ids] or candidates
+    trusted_owner_ids = set(CurrentState.objects.filter(
+        user_from=actor,
+        user_to_id__in={candidate.owner_id for candidate in candidates},
+        is_reverse=False,
+        attitude=CurrentState.TRUST,
+    ).values_list('user_to_id', flat=True))
+    return candidates, traces, marks, trusted_owner_ids, now
+
 
 class MeetupsAPI(RentalVisibilityMixin, APIView):
     http_method_names = ('get', 'post', 'head', 'options')
@@ -425,6 +483,7 @@ class MeetupsAPI(RentalVisibilityMixin, APIView):
 
         # Serialize retries for the actor, and matching within each publication group.
         User.objects.select_for_update().get(pk=actor.pk)
+        center = None
         if enforce_radius:
             center = Profile.objects.filter(
                 user=actor, latitude__range=(-90, 90), longitude__range=(-180, 180),
@@ -435,62 +494,15 @@ class MeetupsAPI(RentalVisibilityMixin, APIView):
         previous = list(assignments.order_by('-assigned_at', '-pk').only('event_id', 'group_id'))
         current = previous[0] if previous else None
         hidden_ids = self.rental_mistrust_owner_ids(actor)
-        candidates = events.filter(pk__in=visible_event_ids, enabled=True).exclude(
-            owner_id__in=hidden_ids,
-        ).exclude(meetupplacemark__in=MeetupPlaceMark.objects.filter(user=actor, excluded=True))
-        if enforce_radius:
-            candidates = candidates.filter(latitude__range=(-90, 90), longitude__range=(-180, 180))
+        candidates = go_candidate_query(actor, events, visible_event_ids, hidden_ids, enforce_radius)
         groups = TgGroup.objects.filter(
             Q(pk__in=candidates.values('group_id')) | Q(pk__in={assignment.group_id for assignment in previous}),
         )
         list(groups.order_by('pk').select_for_update().values_list('pk', flat=True))
         candidates = list(candidates.order_by('pk').select_for_update(of=('self',)))
-        if enforce_radius:
-            candidates = [candidate for candidate in candidates if within_go_radius(center, candidate)]
-        now = timezone.now()
-        traces = list(current_meetup_assignments().filter(
-            event__in=candidates, assigned_at__gt=now - timedelta(hours=4),
-        ).filter(
-            Q(event__moved_at__isnull=True) | Q(assigned_at__gte=F('event__moved_at')),
-        ).exclude(
-            user=actor,
-        ).values_list('event_id', 'user_id', 'assigned_at'))
-        people = {person_id for _, person_id, _ in traces}
-        marks = {}
-        for mark in MeetupPersonMark.objects.filter(
-            Q(user=actor, target_id__in=people) | Q(target=actor, user_id__in=people),
-        ).values('user_id', 'target_id', 'meet', 'excluded'):
-            outgoing = mark['user_id'] == actor.pk
-            person_id = mark['target_id'] if outgoing else mark['user_id']
-            marks.setdefault(person_id, [{}, {}])[0 if outgoing else 1] = mark
-        excluded_people = {
-            person_id for person_id, (outgoing, incoming) in marks.items()
-            if outgoing.get('excluded') or incoming.get('excluded')
-        }
-        blocked = {
-            event_id for event_id, person_id, _ in traces
-            if person_id in hidden_ids or person_id in excluded_people
-        }
-        candidates = [candidate for candidate in candidates if candidate.pk not in blocked]
-        history = dict(MeetupSuggestion.objects.filter(
-            user=actor, event__in=candidates,
-        ).values_list('event_id', 'suggested_at'))
-        if candidates:
-            oldest = min((candidate.pk in history, history.get(candidate.pk)) for candidate in candidates)
-            candidates = [
-                candidate for candidate in candidates
-                if (candidate.pk in history, history.get(candidate.pk)) == oldest
-            ]
-        liked_ids = set(MeetupPlaceMark.objects.filter(
-            user=actor, event__in=candidates, liked=True,
-        ).values_list('event_id', flat=True))
-        candidates = [candidate for candidate in candidates if candidate.pk in liked_ids] or candidates
-        trusted_owner_ids = set(CurrentState.objects.filter(
-            user_from=actor,
-            user_to_id__in={candidate.owner_id for candidate in candidates},
-            is_reverse=False,
-            attitude=CurrentState.TRUST,
-        ).values_list('user_to_id', flat=True))
+        candidates, traces, marks, trusted_owner_ids, now = go_eligibility(
+            actor, candidates, hidden_ids, center,
+        )
         event = choose_event(candidates, traces, marks, trusted_owner_ids)
         if event is None:
             return Response({'status': 'no_match', 'assignment': None})

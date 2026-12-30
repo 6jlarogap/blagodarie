@@ -87,6 +87,10 @@ class MeetupTests(TestCase):
         self.assertEqual(response.data['assignment']['id'], near.pk)
         self.assertEqual(MeetupAssignment.objects.get(user=self.user).event_id, near.pk)
 
+        response = self.post('go', scope='world', participate=True, visible_event_ids=[far.pk])
+        self.assertEqual(response.data, {'status': 'no_match', 'assignment': None})
+        self.assertEqual(MeetupAssignment.objects.get(user=self.user).event_id, near.pk)
+
         Profile.objects.filter(user=self.user).update(latitude=None, longitude=None)
         response = self.post('go', scope='world', participate=True, visible_event_ids=[near.pk])
         self.assertEqual(response.data, {'status': 'no_match', 'assignment': None})
