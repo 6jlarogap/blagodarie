@@ -42,6 +42,37 @@ class TrustTopicDeliveryTests(IsolatedAsyncioTestCase):
             200, {'uuid': str(person.id), 'trust_count': 11},
         )
 
+    async def test_trust_api_sends_configure_and_reserve_as_json(self):
+        module = load_handler()
+        api_request = AsyncMock(side_effect=[
+            (200, {'thread_id': 41}),
+            (200, {'delivery_id': 7, 'thread_id': 41}),
+        ])
+        module.Misc.api_request = api_request
+        token = 'unit-test-token'
+        with patch.object(module.settings, 'TOKEN', token):
+            configured = await module.trust_api('configure', chat_id=-10012345, owner_tg_id=14, thread_id=41)
+            reserved = await module.trust_api(
+                'reserve', chat_id=-10012345, revision=1, source_thread_id=73,
+                source_event='m99', profile_uuid='123e4567-e89b-12d3-a456-426614174000',
+            )
+
+        self.assertEqual(configured, {'thread_id': 41})
+        self.assertEqual(reserved, {'delivery_id': 7, 'thread_id': 41})
+        self.assertEqual(api_request.await_count, 2)
+        self.assertEqual(api_request.await_args_list[0].kwargs, {
+            'path': '/api/bot/trust-topic', 'method': 'post',
+            'json': {'tg_token': token, 'action': 'configure', 'chat_id': -10012345, 'owner_tg_id': 14, 'thread_id': 41},
+        })
+        self.assertEqual(api_request.await_args_list[1].kwargs, {
+            'path': '/api/bot/trust-topic', 'method': 'post',
+            'json': {
+                'tg_token': token, 'action': 'reserve', 'chat_id': -10012345, 'revision': 1,
+                'source_thread_id': 73, 'source_event': 'm99',
+                'profile_uuid': '123e4567-e89b-12d3-a456-426614174000',
+            },
+        })
+
     async def api(self, action, **data):
         if action == 'get':
             return self.topic
@@ -142,9 +173,12 @@ class TrustTopicDeliveryTests(IsolatedAsyncioTestCase):
         self.bot.me.return_value = SimpleNamespace(id=20, can_read_all_group_messages=False)
         self.bot.get_chat_member.return_value = SimpleNamespace(status='member')
         message = self.message(answer=AsyncMock())
-        await self.module.save_topic(message, self.chat.id, 14, 41)
+        await self.module.save_topic(message, self.chat, 14, 41)
         message.answer.assert_awaited_once()
         self.assertIn('видит только часть сообщений', message.answer.await_args.args[0])
+        forum_button = message.answer.await_args.kwargs['reply_markup'].inline_keyboard[0][0]
+        self.assertEqual(forum_button.text, 'Открыть форум')
+        self.assertEqual(forum_button.url, 'https://t.me/c/12345/1')
         self.module.trust_api.assert_not_called()
 
     def settings_callback(self):
@@ -171,6 +205,9 @@ class TrustTopicDeliveryTests(IsolatedAsyncioTestCase):
                 self.assertIn('администратором форума', reply)
                 self.assertIn('Управление темами', reply)
                 self.assertIn('/trust_topic', reply)
+                forum_button = callback.message.answer.await_args.kwargs['reply_markup'].inline_keyboard[0][0]
+                self.assertEqual(forum_button.text, 'Открыть форум')
+                self.assertEqual(forum_button.url, 'https://t.me/c/12345/1')
                 self.bot.create_forum_topic.assert_not_awaited()
                 self.module.trust_api.assert_not_called()
 
@@ -187,6 +224,10 @@ class TrustTopicDeliveryTests(IsolatedAsyncioTestCase):
                 await self.module.trust_topic_setting(callback, SimpleNamespace(clear=AsyncMock()))
                 callback.message.answer.assert_awaited_once()
                 self.assertIn(expected, callback.message.answer.await_args.args[0])
+                if isinstance(error, self.module.TelegramForbiddenError):
+                    forum_button = callback.message.answer.await_args.kwargs['reply_markup'].inline_keyboard[0][0]
+                    self.assertEqual(forum_button.text, 'Открыть форум')
+                    self.assertEqual(forum_button.url, 'https://t.me/c/12345/1')
                 self.bot.create_forum_topic.assert_not_awaited()
                 self.module.trust_api.assert_not_called()
 
@@ -207,6 +248,9 @@ class TrustTopicDeliveryTests(IsolatedAsyncioTestCase):
         self.assertIn('администратором форума', reply)
         self.assertIn('Управление темами', reply)
         self.assertIn('/trust_topic', reply)
+        forum_button = callback.message.answer.await_args.kwargs['reply_markup'].inline_keyboard[0][0]
+        self.assertEqual(forum_button.text, 'Открыть форум')
+        self.assertEqual(forum_button.url, 'https://t.me/c/12345/1')
         self.bot.create_forum_topic.assert_awaited_once_with(self.chat.id, 'Доверие')
         self.module.trust_api.assert_not_called()
 
@@ -231,6 +275,24 @@ class TrustTopicDeliveryTests(IsolatedAsyncioTestCase):
         )
         callback.message.answer.assert_awaited_once_with('Тема доверия включена.')
 
+    async def test_unconfirmed_configuration_links_to_public_topic_without_retry(self):
+        self.chat.username = 'publicforum'
+        self.bot.me.return_value = SimpleNamespace(id=20, can_read_all_group_messages=True)
+        self.module.trust_api.side_effect = None
+        self.module.trust_api.return_value = None
+        message = self.message(answer=AsyncMock())
+
+        await self.module.save_topic(message, self.chat, 14, 41)
+
+        message.answer.assert_awaited_once()
+        self.assertEqual(message.answer.await_args.args[0], 'Не удалось подтвердить настройку. Откройте тему, скопируйте ссылку на сообщение и выберите «Ссылка на сообщение в теме» в /trust_topic.')
+        topic_button = message.answer.await_args.kwargs['reply_markup'].inline_keyboard[0][0]
+        self.assertEqual(topic_button.text, 'Открыть тему')
+        self.assertEqual(topic_button.url, 'https://t.me/publicforum/41/41')
+        self.module.trust_api.assert_awaited_once_with(
+            'configure', chat_id=self.chat.id, owner_tg_id=14, thread_id=41,
+        )
+
     async def test_ambiguous_create_error_warns_before_retry(self):
         self.bot.me.return_value = SimpleNamespace(id=20)
         self.bot.get_chat_member.side_effect = [
@@ -247,6 +309,9 @@ class TrustTopicDeliveryTests(IsolatedAsyncioTestCase):
         self.assertIn('Проверьте темы форума', reply)
         self.assertIn('«Ссылка на сообщение в теме»', reply)
         self.assertIn('Повторяйте создание только если темы нет', reply)
+        forum_button = callback.message.answer.await_args.kwargs['reply_markup'].inline_keyboard[0][0]
+        self.assertEqual(forum_button.text, 'Открыть форум')
+        self.assertEqual(forum_button.url, 'https://t.me/c/12345/1')
         self.bot.create_forum_topic.assert_awaited_once_with(self.chat.id, 'Доверие')
         self.module.trust_api.assert_not_called()
 

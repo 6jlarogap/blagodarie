@@ -32,7 +32,7 @@ class TrustTopicSettings(StatesGroup):
 async def trust_api(action, **data):
     status, result = await Misc.api_request(
         path='/api/bot/trust-topic', method='post',
-        data={'tg_token': settings.TOKEN, 'action': action, **data},
+        json={'tg_token': settings.TOKEN, 'action': action, **data},
     )
     return result if status == 200 and isinstance(result, dict) else None
 
@@ -80,14 +80,15 @@ async def trust_topic_selected(message):
 async def trust_topic_setting(callback, state):
     _, action, chat_id = callback.data.split(':')
     chat_id = int(chat_id)
-    if await owned_forum(callback.bot, chat_id, callback.from_user.id) is None:
+    chat = await owned_forum(callback.bot, chat_id, callback.from_user.id)
+    if chat is None:
         await callback.answer('Настройка доступна владельцу форума.', show_alert=True)
         return
     await callback.answer()
     if action == 'link':
         await state.set_state(TrustTopicSettings.link)
         await state.update_data(trust_chat_id=chat_id)
-        await callback.message.answer('Пришлите ссылку на сообщение в теме форума.')
+        await callback.message.answer('Пришлите ссылку на сообщение в теме форума.', reply_markup=forum_keyboard(chat))
         return
     await state.clear()
     if action == 'disable':
@@ -99,26 +100,26 @@ async def trust_topic_setting(callback, state):
             bot_user = await callback.bot.me()
             bot_member = await callback.bot.get_chat_member(chat_id, bot_user.id)
         except TelegramForbiddenError:
-            await callback.message.answer(permission_help)
+            await callback.message.answer(permission_help, reply_markup=forum_keyboard(chat))
             return
         except TelegramAPIError:
             await callback.message.answer('Не удалось проверить права бота. Создание темы не началось. Проверьте доступ и снова запустите /trust_topic.')
             return
         if bot_member.status != 'administrator' or not getattr(bot_member, 'can_manage_topics', False):
-            await callback.message.answer(permission_help)
+            await callback.message.answer(permission_help, reply_markup=forum_keyboard(chat))
             return
         try:
             topic = await callback.bot.create_forum_topic(chat_id, 'Доверие')
         except TelegramForbiddenError:
-            await callback.message.answer(permission_help)
+            await callback.message.answer(permission_help, reply_markup=forum_keyboard(chat))
             return
         except TelegramAPIError:
-            await callback.message.answer('Telegram не подтвердил создание темы. Проверьте темы форума. Если «Доверие» появилась, снова запустите /trust_topic и выберите «Ссылка на сообщение в теме». Повторяйте создание только если темы нет.')
+            await callback.message.answer('Telegram не подтвердил создание темы. Проверьте темы форума. Если «Доверие» появилась, снова запустите /trust_topic и выберите «Ссылка на сообщение в теме». Повторяйте создание только если темы нет.', reply_markup=forum_keyboard(chat))
             return
         if await owned_forum(callback.bot, chat_id, callback.from_user.id) is None:
             await callback.message.answer('Telegram больше не подтверждает ваши права владельца.')
             return
-        await save_topic(callback.message, chat_id, callback.from_user.id, topic.message_thread_id)
+        await save_topic(callback.message, chat, callback.from_user.id, topic.message_thread_id)
 
 
 @router.message(TrustTopicSettings.link, F.chat.type == ChatType.PRIVATE, F.text)
@@ -131,13 +132,14 @@ async def trust_topic_link(message, state):
         return
     thread_id = linked_thread(message.text, chat)
     if thread_id is None:
-        await message.answer('Нужна ссылка на сообщение в теме выбранного форума с номером темы.')
+        await message.answer('Нужна ссылка на сообщение в теме выбранного форума с номером темы.', reply_markup=forum_keyboard(chat))
         return
     await state.clear()
-    await save_topic(message, chat_id, message.from_user.id, thread_id)
+    await save_topic(message, chat, message.from_user.id, thread_id)
 
 
-async def save_topic(message, chat_id, owner_tg_id, thread_id):
+async def save_topic(message, chat, owner_tg_id, thread_id):
+    chat_id = chat.id
     try:
         bot_user = await message.bot.me()
         can_read_all = bot_user.can_read_all_group_messages or (
@@ -147,10 +149,24 @@ async def save_topic(message, chat_id, owner_tg_id, thread_id):
         await message.answer('Не удалось проверить, видит ли бот обычные сообщения форума.')
         return
     if not can_read_all:
-        await message.answer('Бот видит только часть сообщений форума. Назначьте бота администратором форума или отключите режим приватности бота.')
+        await message.answer('Бот видит только часть сообщений форума. Назначьте бота администратором форума или отключите режим приватности бота.', reply_markup=forum_keyboard(chat))
         return
     result = await trust_api('configure', chat_id=chat_id, owner_tg_id=owner_tg_id, thread_id=thread_id)
-    await message.answer('Тема доверия включена.' if result else 'Telegram не получил подтверждение настройки.')
+    if result:
+        await message.answer('Тема доверия включена.')
+    else:
+        await message.answer('Не удалось подтвердить настройку. Откройте тему, скопируйте ссылку на сообщение и выберите «Ссылка на сообщение в теме» в /trust_topic.', reply_markup=forum_keyboard(chat, thread_id))
+
+
+def forum_keyboard(chat, thread_id=None):
+    thread_id = thread_id if thread_id and thread_id != 1 else None
+    message_id = thread_id or 1
+    return InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(
+            text='Открыть тему' if thread_id else 'Открыть форум',
+            url=message_link(chat, message_id, thread_id),
+        ),
+    ]])
 
 
 def card_keyboard(profile_url, profile_uuid, source_url, count):
