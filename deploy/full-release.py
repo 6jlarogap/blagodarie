@@ -37,6 +37,7 @@ RELEASE_MIGRATIONS = {
     ('wote', '0006_telegram_video_chat'): '0005_live_vote',
     ('wote', '0007_youtube_video_vote'): '0006_telegram_video_chat',
     ('wote', '0008_live_vote_recording_consent'): '0007_youtube_video_vote',
+    ('contact', '0097_trust_topic'): '0096_journal_offer_answer',
 }
 PRIVATE_FILES = {
     'app/app/local_settings.py', 'telegram-bot/settings_local.py',
