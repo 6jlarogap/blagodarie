@@ -9,6 +9,7 @@ from bot_test_harness import import_fresh, install_dependency_stubs
 def load_handler():
     with patch.dict(sys.modules):
         install_dependency_stubs()
+        sys.modules['handler_bot'].cmd_start = AsyncMock()
         exceptions = ModuleType('aiogram.exceptions')
         exceptions.__dict__.update(sys.modules['aiogram.exceptions'].__dict__)
         exceptions.TelegramForbiddenError = type('TelegramForbiddenError', (exceptions.TelegramAPIError,), {})
@@ -41,6 +42,30 @@ class TrustTopicDeliveryTests(IsolatedAsyncioTestCase):
         self.module.Misc.post_tg_user.side_effect = lambda person, **kwargs: (
             200, {'uuid': str(person.id), 'trust_count': 11},
         )
+
+    async def test_pending_link_dialog_has_manual_and_navigation_exits(self):
+        handler = load_handler()
+        message = SimpleNamespace(text='/start 1c704439-649a-4a63-93f5-04b4b74436db', answer=AsyncMock())
+        state = SimpleNamespace(clear=AsyncMock())
+        await handler.trust_topic_link_start(message, state)
+        state.clear.assert_awaited_once_with()
+        handler.cmd_start.assert_awaited_once_with(message, state)
+
+        state = SimpleNamespace(clear=AsyncMock())
+        await handler.trust_topic_link_cancel(message, state)
+        state.clear.assert_awaited_once_with()
+        message.answer.assert_awaited_with('Настройка отменена.')
+
+        forum = SimpleNamespace(id=-10012345, username=None, title='Форум')
+        await handler.answer_with_forum(message, 'Пришлите ссылку.', forum, cancel=True)
+        markup = message.answer.await_args.kwargs['reply_markup']
+        self.assertEqual(markup.inline_keyboard[-1][0].callback_data, 'ttc_cancel')
+
+        state = SimpleNamespace(clear=AsyncMock())
+        callback = SimpleNamespace(message=message, answer=AsyncMock())
+        await handler.trust_topic_link_cancel_button(callback, state)
+        state.clear.assert_awaited_once_with()
+        callback.answer.assert_awaited_once_with()
 
     async def test_trust_api_sends_configure_and_reserve_as_json(self):
         module = load_handler()

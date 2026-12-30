@@ -12,6 +12,7 @@ from aiogram.types import (
 )
 
 from common import Misc
+from handler_bot import cmd_start
 import settings
 from trust_topic_links import linked_thread, message_link
 
@@ -89,7 +90,7 @@ async def trust_topic_setting(callback, state):
     if action == 'link':
         await state.set_state(TrustTopicSettings.link)
         await state.update_data(trust_chat_id=chat_id)
-        await answer_with_forum(callback.message, 'Пришлите ссылку на сообщение в теме форума.', chat)
+        await answer_with_forum(callback.message, 'Пришлите ссылку на сообщение в теме форума.', chat, cancel=True)
         return
     await state.clear()
     if action == 'disable':
@@ -123,6 +124,24 @@ async def trust_topic_setting(callback, state):
         await save_topic(callback.message, chat, callback.from_user.id, topic.message_thread_id)
 
 
+@router.message(TrustTopicSettings.link, F.chat.type == ChatType.PRIVATE, Command('start', ignore_case=True))
+async def trust_topic_link_start(message, state):
+    await state.clear()
+    await cmd_start(message, state)
+
+
+@router.message(TrustTopicSettings.link, F.chat.type == ChatType.PRIVATE, Command('cancel', ignore_case=True))
+async def trust_topic_link_cancel(message, state):
+    await state.clear()
+    await message.answer('Настройка отменена.')
+
+
+@router.callback_query(TrustTopicSettings.link, F.message.chat.type == ChatType.PRIVATE, F.data == 'ttc_cancel')
+async def trust_topic_link_cancel_button(callback, state):
+    await callback.answer()
+    await trust_topic_link_cancel(callback.message, state)
+
+
 @router.message(TrustTopicSettings.link, F.chat.type == ChatType.PRIVATE, F.text)
 async def trust_topic_link(message, state):
     chat_id = (await state.get_data())['trust_chat_id']
@@ -133,7 +152,7 @@ async def trust_topic_link(message, state):
         return
     thread_id = linked_thread(message.text, chat)
     if thread_id is None:
-        await answer_with_forum(message, 'Нужна ссылка на сообщение в теме выбранного форума с номером темы.', chat)
+        await answer_with_forum(message, 'Нужна ссылка на сообщение в теме выбранного форума с номером темы.', chat, cancel=True)
         return
     await state.clear()
     await save_topic(message, chat, message.from_user.id, thread_id)
@@ -174,10 +193,15 @@ def forum_keyboard(chat, thread_id=None):
     ]])
 
 
-async def answer_with_forum(message, text, chat, thread_id=None):
+async def answer_with_forum(message, text, chat, thread_id=None, *, cancel=False):
     reply_markup = forum_keyboard(chat, thread_id)
     if reply_markup is None:
         text += f'\n\nНайдите группу «{html.escape(chat.title)}» в списке чатов.'
+    if cancel:
+        rows = reply_markup.inline_keyboard if reply_markup else []
+        reply_markup = InlineKeyboardMarkup(inline_keyboard=[
+            *rows, [InlineKeyboardButton(text='Отмена', callback_data='ttc_cancel')],
+        ])
     await message.answer(text, reply_markup=reply_markup)
 
 
