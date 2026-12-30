@@ -94,10 +94,26 @@ async def trust_topic_setting(callback, state):
         result = await trust_api('disable', chat_id=chat_id)
         await callback.message.answer('Карточки выключены.' if result is not None else 'Не удалось сохранить настройку.')
     if action == 'create':
+        permission_help = 'Проверьте, что бот добавлен в форум, назначен администратором форума и у него есть право «Управление темами». Затем снова запустите /trust_topic.'
+        try:
+            bot_user = await callback.bot.me()
+            bot_member = await callback.bot.get_chat_member(chat_id, bot_user.id)
+        except TelegramForbiddenError:
+            await callback.message.answer(permission_help)
+            return
+        except TelegramAPIError:
+            await callback.message.answer('Не удалось проверить права бота. Создание темы не началось. Проверьте доступ и снова запустите /trust_topic.')
+            return
+        if bot_member.status != 'administrator' or not getattr(bot_member, 'can_manage_topics', False):
+            await callback.message.answer(permission_help)
+            return
         try:
             topic = await callback.bot.create_forum_topic(chat_id, 'Доверие')
+        except TelegramForbiddenError:
+            await callback.message.answer(permission_help)
+            return
         except TelegramAPIError:
-            await callback.message.answer('Telegram не подтвердил создание темы. Проверьте темы форума.')
+            await callback.message.answer('Telegram не подтвердил создание темы. Проверьте темы форума. Если «Доверие» появилась, снова запустите /trust_topic и выберите «Ссылка на сообщение в теме». Повторяйте создание только если темы нет.')
             return
         if await owned_forum(callback.bot, chat_id, callback.from_user.id) is None:
             await callback.message.answer('Telegram больше не подтверждает ваши права владельца.')

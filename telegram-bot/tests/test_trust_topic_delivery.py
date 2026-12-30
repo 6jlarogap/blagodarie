@@ -11,6 +11,7 @@ def load_handler():
         install_dependency_stubs()
         exceptions = ModuleType('aiogram.exceptions')
         exceptions.__dict__.update(sys.modules['aiogram.exceptions'].__dict__)
+        exceptions.TelegramForbiddenError = type('TelegramForbiddenError', (exceptions.TelegramAPIError,), {})
         exceptions.TelegramRetryAfter = type('TelegramRetryAfter', (exceptions.TelegramAPIError,), {})
         sys.modules['aiogram.exceptions'] = exceptions
         types = ModuleType('aiogram.types')
@@ -144,6 +145,109 @@ class TrustTopicDeliveryTests(IsolatedAsyncioTestCase):
         await self.module.save_topic(message, self.chat.id, 14, 41)
         message.answer.assert_awaited_once()
         self.assertIn('видит только часть сообщений', message.answer.await_args.args[0])
+        self.module.trust_api.assert_not_called()
+
+    def settings_callback(self):
+        return SimpleNamespace(
+            data=f'ttc:create:{self.chat.id}', bot=self.bot, from_user=self.actor,
+            answer=AsyncMock(), message=SimpleNamespace(bot=self.bot, answer=AsyncMock()),
+        )
+
+    async def test_create_topic_preflight_requires_admin_with_topic_rights(self):
+        self.bot.me.return_value = SimpleNamespace(id=20)
+        self.bot.create_forum_topic = AsyncMock()
+        for bot_member in (
+            SimpleNamespace(status='member'),
+            SimpleNamespace(status='administrator'),
+            SimpleNamespace(status='administrator', can_manage_topics=False),
+        ):
+            with self.subTest(status=bot_member.status, can_manage_topics=getattr(bot_member, 'can_manage_topics', None)):
+                self.bot.get_chat_member.side_effect = [SimpleNamespace(status='creator'), bot_member]
+                callback = self.settings_callback()
+                await self.module.trust_topic_setting(callback, SimpleNamespace(clear=AsyncMock()))
+                callback.message.answer.assert_awaited_once()
+                reply = callback.message.answer.await_args.args[0]
+                self.assertIn('добавлен в форум', reply)
+                self.assertIn('администратором форума', reply)
+                self.assertIn('Управление темами', reply)
+                self.assertIn('/trust_topic', reply)
+                self.bot.create_forum_topic.assert_not_awaited()
+                self.module.trust_api.assert_not_called()
+
+    async def test_create_topic_preflight_failures_explain_whether_creation_started(self):
+        self.bot.me.return_value = SimpleNamespace(id=20)
+        self.bot.create_forum_topic = AsyncMock()
+        for error, expected in (
+            (self.module.TelegramForbiddenError('bot was kicked'), 'добавлен в форум'),
+            (self.module.TelegramAPIError('temporary failure'), 'Создание темы не началось'),
+        ):
+            with self.subTest(error=type(error).__name__):
+                self.bot.get_chat_member.side_effect = [SimpleNamespace(status='creator'), error]
+                callback = self.settings_callback()
+                await self.module.trust_topic_setting(callback, SimpleNamespace(clear=AsyncMock()))
+                callback.message.answer.assert_awaited_once()
+                self.assertIn(expected, callback.message.answer.await_args.args[0])
+                self.bot.create_forum_topic.assert_not_awaited()
+                self.module.trust_api.assert_not_called()
+
+    async def test_create_topic_permission_failure_explains_how_to_retry(self):
+        self.bot.me.return_value = SimpleNamespace(id=20)
+        self.bot.get_chat_member.side_effect = [
+            SimpleNamespace(status='creator'),
+            SimpleNamespace(status='administrator', can_manage_topics=True),
+        ]
+        self.bot.create_forum_topic = AsyncMock(side_effect=self.module.TelegramForbiddenError())
+        callback = self.settings_callback()
+
+        await self.module.trust_topic_setting(callback, SimpleNamespace(clear=AsyncMock()))
+
+        callback.message.answer.assert_awaited_once()
+        reply = callback.message.answer.await_args.args[0]
+        self.assertIn('добавлен в форум', reply)
+        self.assertIn('администратором форума', reply)
+        self.assertIn('Управление темами', reply)
+        self.assertIn('/trust_topic', reply)
+        self.bot.create_forum_topic.assert_awaited_once_with(self.chat.id, 'Доверие')
+        self.module.trust_api.assert_not_called()
+
+    async def test_create_topic_with_rights_configures_thread(self):
+        self.bot.me.return_value = SimpleNamespace(id=20, can_read_all_group_messages=False)
+        self.bot.get_chat_member.side_effect = [
+            SimpleNamespace(status='creator'),
+            SimpleNamespace(status='administrator', can_manage_topics=True),
+            SimpleNamespace(status='creator'),
+            SimpleNamespace(status='administrator'),
+        ]
+        self.bot.create_forum_topic = AsyncMock(return_value=SimpleNamespace(message_thread_id=41))
+        self.module.trust_api.side_effect = None
+        self.module.trust_api.return_value = {'thread_id': 41}
+        callback = self.settings_callback()
+
+        await self.module.trust_topic_setting(callback, SimpleNamespace(clear=AsyncMock()))
+
+        self.bot.create_forum_topic.assert_awaited_once_with(self.chat.id, 'Доверие')
+        self.module.trust_api.assert_awaited_once_with(
+            'configure', chat_id=self.chat.id, owner_tg_id=self.actor.id, thread_id=41,
+        )
+        callback.message.answer.assert_awaited_once_with('Тема доверия включена.')
+
+    async def test_ambiguous_create_error_warns_before_retry(self):
+        self.bot.me.return_value = SimpleNamespace(id=20)
+        self.bot.get_chat_member.side_effect = [
+            SimpleNamespace(status='creator'),
+            SimpleNamespace(status='administrator', can_manage_topics=True),
+        ]
+        self.bot.create_forum_topic = AsyncMock(side_effect=self.module.TelegramAPIError('network timeout'))
+        callback = self.settings_callback()
+
+        await self.module.trust_topic_setting(callback, SimpleNamespace(clear=AsyncMock()))
+
+        callback.message.answer.assert_awaited_once()
+        reply = callback.message.answer.await_args.args[0]
+        self.assertIn('Проверьте темы форума', reply)
+        self.assertIn('«Ссылка на сообщение в теме»', reply)
+        self.assertIn('Повторяйте создание только если темы нет', reply)
+        self.bot.create_forum_topic.assert_awaited_once_with(self.chat.id, 'Доверие')
         self.module.trust_api.assert_not_called()
 
     async def test_duplicate_callback_does_not_repeat_alert_or_repaint_card(self):
